@@ -8,7 +8,9 @@
     "dev:server": "tsx watch server.ts",
     "dev:full": "concurrently \"npm run dev\" \"npm run dev:server\"",
     "build": "tsc -b && vite build",
+    "typecheck": "tsc -b",
     "lint": "oxlint",
+    "test": "node --import tsx --test test/*.test.ts",
     "preview": "vite preview --host 0.0.0.0",
     "start": "tsx server.ts"
   },
@@ -21,6 +23,7 @@
     "react-dom": "^19.3.1",
     "socket.io": "^4.8.4",
     "socket.io-client": "^4.8.4",
+    "tsx": "^4.23.16",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -32,8 +35,7 @@
     "@vitejs/plugin-react": "^6.3.0",
     "concurrently": "^9.2.5",
     "oxlint": "^1.94.0",
-    "tsx": "^4.23.16",
-    "typescript": "~7.0.2",
+    "typescript": "~5.9.3",
     "vite": "^8.4.0"
   }
 }

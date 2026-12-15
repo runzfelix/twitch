@@ -1,130 +1,684 @@
 import express from 'express'
+import type { NextFunction, Request, Response } from 'express'
 import cors from 'cors'
 import { randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import path from 'node:path'
 import { Server } from 'socket.io'
 import { z } from 'zod'
 import { createDatabase, initializeDatabase } from './db.js'
+import type { PersistedScene, SceneElement } from './db.js'
+import { eloUpdate } from './elo.js'
+import { GAMES, findGame } from './games.js'
+import { getEngine } from './src/engine/index.ts'
+import type { GameAction, GameStateBase } from './src/engine/types.ts'
 
-import { SceneElement } from './db.js'
-
-const app = express()
-// ... existing code ...
-const db = createDatabase()
-await initializeDatabase(db)
-
-// Zod schemas for Studio
-const sceneElementSchema = z.object({
-  id: z.string(),
-  type: z.enum(['camera', 'screen', 'chat', 'timer', 'music', 'label', 'video', 'image', 'browser']),
-  x: z.number(),
-  y: z.number(),
-  w: z.number(),
-  h: z.number(),
-  rotation: z.number(),
-  opacity: z.number().default(1),
-  zIndex: z.number().default(0),
-  locked: z.boolean().default(false),
-  visible: z.boolean().default(true),
-  settings: z.record(z.any()).default({})
-})
-
-const sceneSchema = z.object({
-  id: z.string(),
-  name: z.string().min(1).max(100),
-  elements: z.array(sceneElementSchema),
-  order_index: z.number().optional()
-})
-
-const state = {
-  players: [] as Array<{ id: string; name: string; elo: number; wins: number; losses: number; status: 'ready' | 'playing' | 'inactive'; lastSeen: number }>,
-  matches: [] as Array<{ id: string; gameId: string; gameName: string; playerIds: string[]; format: string; status: 'waiting' | 'playing' | 'finished'; winnerId?: string; startedAt: number; replay?: unknown }>,
-  musicQueue: [] as Array<{ id: string; title: string; url: string; requestedBy: string; status: 'queued' | 'playing' }>,
-  scenes: [] as Array<{ id: string; name: string; elements: SceneElement[]; order_index: number }>,
-  lobbyLink: '',
-}
-
-
-const joinSchema = z.object({ id: z.string().min(1).max(80), name: z.string().trim().min(1).max(40) })
-const matchSchema = z.object({ gameId: z.string().min(1), gameName: z.string().min(1).max(80), playerIds: z.array(z.string()).length(2), format: z.enum(['BO3','BO5','BO7','FIRST_TO_20']) })
-const musicSchema = z.object({ title: z.string().max(100).optional(), url: z.string().url(), requestedBy: z.string().max(40).default('chat') })
-
-function eloUpdate(ratingA: number, ratingB: number, aWon: boolean) {
-  const expectedA = 1 / (1 + 10 ** ((ratingB - ratingA) / 400))
-  const expectedB = 1 - expectedA
-  return {
-    a: Math.round(ratingA + 32 * ((aWon ? 1 : 0) - expectedA)),
-    b: Math.round(ratingB + 32 * ((aWon ? 0 : 1) - expectedB)),
+function loadEnvFile() {
+  const envPath = path.join(process.cwd(), '.env')
+  if (!existsSync(envPath)) return
+  try {
+    for (const line of readFileSync(envPath, 'utf8').split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed || trimmed.startsWith('#')) continue
+      const separator = trimmed.indexOf('=')
+      if (separator <= 0) continue
+      const key = trimmed.slice(0, separator).trim()
+      let value = trimmed.slice(separator + 1).trim()
+      if (
+        (value.startsWith('"') && value.endsWith('"')) ||
+        (value.startsWith("'") && value.endsWith("'"))
+      ) {
+        value = value.slice(1, -1)
+      }
+      if (process.env[key] === undefined) process.env[key] = value
+    }
+  } catch (error) {
+    console.warn('[env] could not read .env:', error instanceof Error ? error.message : error)
   }
 }
 
-app.get('/api/health', (_, res) => res.json({ ok: true, service: 'twitch-studio', database: db ? 'turso' : 'memory', timestamp: Date.now() }))
-app.get('/api/state', (_, res) => res.json(state))
-app.get('/api/games', (_, res) => res.json({ count: 50, games: Array.from({ length: 50 }, (_, i) => ({ id: `game-${i + 1}`, name: `Arena Game ${i + 1}`, category: ['board','action','memory','reflex','strategy'][i % 5] })) }))
+loadEnvFile()
 
+const app = express()
+const httpServer = createServer(app)
+const io = new Server(httpServer, {
+  cors: { origin: process.env.CORS_ORIGIN ?? true },
+})
+
+const db = await createDatabase()
+await initializeDatabase(db)
+
+const ALLOWED_YOUTUBE_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'youtu.be',
+  'm.youtube.com',
+  'music.youtube.com',
+])
+
+const MAX_BODY_SIZE = '256kb'
+const RATE_LIMIT_WINDOW_MS = 60_000
+const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX ?? 600)
+
+type MatchFormat = 'BO3' | 'BO5' | 'BO7' | 'FIRST_TO_20'
+type PlayerStatus = 'ready' | 'playing' | 'inactive'
+type MatchStatus = 'waiting' | 'playing' | 'finished'
+
+type Player = {
+  id: string
+  name: string
+  elo: number
+  wins: number
+  losses: number
+  status: PlayerStatus
+  lastSeen: number
+}
+
+type Match = {
+  id: string
+  gameId: string
+  gameName: string
+  playerIds: string[]
+  format: MatchFormat
+  status: MatchStatus
+  winnerId?: string
+  startedAt: number
+  finishedAt?: number
+  replay?: unknown
+  gameState?: GameStateBase
+}
+
+type Song = {
+  id: string
+  title: string
+  url: string
+  requestedBy: string
+  status: 'queued' | 'playing'
+}
+
+type Challenge = {
+  id: string
+  fromId: string
+  toId: string
+  gameId: string
+  gameName: string
+  format: MatchFormat
+  status: 'pending' | 'accepted' | 'declined'
+  createdAt: number
+}
+
+const state = {
+  players: [] as Player[],
+  matches: [] as Match[],
+  musicQueue: [] as Song[],
+  scenes: [] as PersistedScene[],
+  challenges: [] as Challenge[],
+  lobbyLink: process.env.LOBBY_URL ?? '',
+}
+
+// Zod schemas for all inputs
+const sceneElementSchema = z.object({
+  id: z.string().min(1).max(100),
+  type: z.enum(['camera', 'microphone', 'screen', 'chat', 'timer', 'music', 'label', 'video', 'image', 'browser']),
+  x: z.number(),
+  y: z.number(),
+  w: z.number().positive(),
+  h: z.number().positive(),
+  rotation: z.number(),
+  opacity: z.number().min(0).max(1).default(1),
+  zIndex: z.number().default(0),
+  locked: z.boolean().default(false),
+  visible: z.boolean().default(true),
+  settings: z.record(z.string(), z.any()).default({}),
+})
+
+const sceneSchema = z.object({
+  id: z.string().min(1).max(100),
+  name: z.string().min(1).max(100),
+  elements: z.array(sceneElementSchema),
+  order_index: z.number().optional(),
+})
+
+const joinSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().trim().min(1).max(40),
+})
+
+const matchSchema = z.object({
+  gameId: z.string().min(1),
+  gameName: z.string().min(1).max(80),
+  playerIds: z.array(z.string().min(1)).length(2),
+  format: z.enum(['BO3', 'BO5', 'BO7', 'FIRST_TO_20']),
+})
+
+const resultSchema = z.object({
+  winnerId: z.string(),
+  replay: z.unknown().optional(),
+})
+
+const matchActionSchema = z.object({
+  playerId: z.string().min(1).max(100),
+  action: z.record(z.string(), z.unknown()),
+})
+
+const musicSchema = z.object({
+  title: z.string().max(100).optional(),
+  url: z.string().url(),
+  requestedBy: z.string().max(40).default('chat'),
+})
+
+const challengeSchema = z.object({
+  fromId: z.string().min(1),
+  toId: z.string().min(1),
+  gameId: z.string().min(1),
+  format: z.enum(['BO3', 'BO5', 'BO7', 'FIRST_TO_20']),
+})
+
+const challengeResponseSchema = z.object({ accept: z.boolean() })
+
+const heartbeatSchema = z.object({ id: z.string().min(1).max(80) })
+
+const chatSchema = z.object({
+  playerId: z.string().max(80).optional(),
+  name: z.string().trim().max(40).optional(),
+  text: z.string().trim().min(1).max(500),
+})
+
+async function runDb(sql: string, args: Array<string | number | null> = []) {
+  if (!db) return
+  try {
+    await db.execute({ sql, args })
+  } catch (error) {
+    console.error('[db] query failed:', error instanceof Error ? error.message : error)
+  }
+}
+
+function parseJson<T>(value: unknown, fallback: T): T {
+  if (typeof value !== 'string') return fallback
+  try {
+    return JSON.parse(value) as T
+  } catch {
+    return fallback
+  }
+}
+
+function asString(value: unknown, fallback = ''): string {
+  return typeof value === 'string' ? value : fallback
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  const parsed = typeof value === 'number' ? value : Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function createMatchState(gameId: string, playerIds: string[]): GameStateBase | undefined {
+  const engine = getEngine(gameId)
+  if (!engine) return undefined
+  const seed = Math.floor(Math.random() * 900_000) + 1
+  return engine.createInitialState(playerIds, { seed, difficulty: 'normal' })
+}
+
+function buildReplay(gameState: GameStateBase | undefined, actions: unknown[]) {
+  return {
+    gameState: gameState ?? null,
+    actions,
+    savedAt: Date.now(),
+  }
+}
+
+function existingReplayActions(replay: unknown): unknown[] {
+  if (replay && typeof replay === 'object' && 'actions' in replay) {
+    const actions = (replay as { actions?: unknown }).actions
+    if (Array.isArray(actions)) return actions
+  }
+  return []
+}
+
+async function finalizeMatch(match: Match, winnerId: string | undefined, replay?: unknown) {
+  if (match.status === 'finished') return
+  match.status = 'finished'
+  if (winnerId && match.playerIds.includes(winnerId)) match.winnerId = winnerId
+  else delete match.winnerId
+  match.finishedAt = Date.now()
+  if (replay !== undefined) match.replay = replay
+
+  if (winnerId && match.playerIds.includes(winnerId)) {
+    const [a, b] = match.playerIds
+      .map((id) => state.players.find((entry) => entry.id === id))
+      .filter(Boolean) as Player[]
+    if (a && b) {
+      const previousA = a.elo
+      const previousB = b.elo
+      const result = eloUpdate(a.elo, b.elo, a.id === winnerId)
+      a.elo = result.a
+      b.elo = result.b
+      a.wins += a.id === winnerId ? 1 : 0
+      a.losses += a.id === winnerId ? 0 : 1
+      b.wins += b.id === winnerId ? 1 : 0
+      b.losses += b.id === winnerId ? 0 : 1
+      const nowIso = new Date().toISOString()
+      await Promise.all([
+        runDb('UPDATE players SET elo=?,wins=?,losses=?,updated_at=? WHERE id=?', [a.elo, a.wins, a.losses, nowIso, a.id]),
+        runDb('UPDATE players SET elo=?,wins=?,losses=?,updated_at=? WHERE id=?', [b.elo, b.wins, b.losses, nowIso, b.id]),
+        runDb('INSERT INTO elo_history(player_id,elo_change,new_elo,match_id,created_at) VALUES(?,?,?,?,?)', [a.id, a.elo - previousA, a.elo, match.id, nowIso]),
+        runDb('INSERT INTO elo_history(player_id,elo_change,new_elo,match_id,created_at) VALUES(?,?,?,?,?)', [b.id, b.elo - previousB, b.elo, match.id, nowIso]),
+      ])
+    }
+  }
+
+  await runDb('UPDATE matches SET winner_id=?,status=?,replay_json=?,finished_at=? WHERE id=?', [
+    match.winnerId ?? null,
+    'finished',
+    JSON.stringify(match.replay ?? null),
+    new Date(match.finishedAt).toISOString(),
+    match.id,
+  ])
+  io.emit('match:finished', match)
+  io.emit('match:update', match)
+  io.emit('players:update', state.players)
+}
+
+async function loadStateFromDatabase() {
+  if (!db) return
+  try {
+    const [playersResult, matchesResult, musicResult, scenesResult] = await Promise.all([
+      db.execute('SELECT * FROM players'),
+      db.execute('SELECT * FROM matches ORDER BY started_at ASC'),
+      db.execute('SELECT * FROM music_queue ORDER BY created_at ASC'),
+      db.execute('SELECT * FROM scenes ORDER BY order_index ASC'),
+    ])
+
+    state.players = playersResult.rows.map((row) => ({
+      id: asString(row.id),
+      name: asString(row.name, 'Player'),
+      elo: asNumber(row.elo, 1200),
+      wins: asNumber(row.wins, 0),
+      losses: asNumber(row.losses, 0),
+      status: 'ready' as const,
+      lastSeen: Date.now(),
+    }))
+
+    state.matches = matchesResult.rows.map((row) => {
+      const statusValue = asString(row.status, 'waiting')
+      const status: MatchStatus =
+        statusValue === 'finished' || statusValue === 'playing' ? statusValue : 'waiting'
+      const startedAtIso = asString(row.started_at)
+      const finishedAtIso = asString(row.finished_at)
+      const match: Match = {
+        id: asString(row.id),
+        gameId: asString(row.game_id),
+        gameName: findGame(asString(row.game_id))?.name ?? asString(row.game_id),
+        playerIds: parseJson<string[]>(row.player_ids, []),
+        format: asString(row.format, 'BO3') as MatchFormat,
+        status,
+        startedAt: Date.parse(startedAtIso) || Date.now(),
+      }
+      if (row.winner_id) match.winnerId = asString(row.winner_id)
+      if (finishedAtIso && Number.isFinite(Date.parse(finishedAtIso))) {
+        match.finishedAt = Date.parse(finishedAtIso)
+      }
+      if (row.replay_json) {
+        match.replay = parseJson<unknown>(row.replay_json, null)
+        if (
+          match.status === 'playing' &&
+          match.replay &&
+          typeof match.replay === 'object' &&
+          'gameState' in match.replay
+        ) {
+          match.gameState = (match.replay as { gameState?: GameStateBase }).gameState
+        }
+      }
+      return match
+    })
+
+    state.musicQueue = musicResult.rows.map((row) => ({
+      id: asString(row.id),
+      title: asString(row.title, 'YouTube Request'),
+      url: asString(row.url),
+      requestedBy: asString(row.requested_by, 'chat'),
+      status: asString(row.status) === 'playing' ? ('playing' as const) : ('queued' as const),
+    }))
+
+    state.scenes = scenesResult.rows.map((row) => ({
+      id: asString(row.id),
+      name: asString(row.name, 'Scene'),
+      elements: parseJson<SceneElement[]>(row.elements_json, []),
+      order_index: asNumber(row.order_index, 0),
+    }))
+  } catch (error) {
+    console.warn('[db] could not restore state:', error instanceof Error ? error.message : error)
+  }
+}
+
+await loadStateFromDatabase()
+
+// Basic security headers, CORS, body parsing, and rate limiting.
+app.disable('x-powered-by')
+app.use((_req: Request, res: Response, next: NextFunction) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('X-Frame-Options', 'SAMEORIGIN')
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  next()
+})
+app.use(cors({ origin: process.env.CORS_ORIGIN ?? true }))
+app.use(express.json({ limit: MAX_BODY_SIZE }))
+
+const rateBuckets = new Map<string, { count: number; resetAt: number }>()
+
+app.use('/api', (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === '/health') return next()
+  const key = req.ip ?? 'unknown'
+  const now = Date.now()
+  const bucket = rateBuckets.get(key)
+  if (!bucket || bucket.resetAt <= now) {
+    rateBuckets.set(key, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS })
+    return next()
+  }
+  bucket.count += 1
+  if (bucket.count > RATE_LIMIT_MAX) {
+    res.setHeader('Retry-After', Math.ceil((bucket.resetAt - now) / 1000))
+    return res.status(429).json({ error: 'rate_limited' })
+  }
+  next()
+})
+
+const cleanupTimer = setInterval(() => {
+  const now = Date.now()
+  for (const [key, bucket] of rateBuckets) {
+    if (bucket.resetAt <= now) rateBuckets.delete(key)
+  }
+}, RATE_LIMIT_WINDOW_MS)
+cleanupTimer.unref()
+
+// Health and catalog endpoints
+app.get('/api/health', (_req, res) =>
+  res.json({
+    ok: true,
+    service: 'twitch-studio',
+    database: db ? 'turso' : 'memory',
+    uptime: Math.round(process.uptime()),
+    timestamp: Date.now(),
+  }),
+)
+
+app.get('/api/state', (_req, res) => res.json(state))
+
+app.get('/api/games', (_req, res) =>
+  res.json({ count: GAMES.length, categories: ['board', 'action', 'memory', 'reflex', 'strategy'], games: GAMES }),
+)
+
+app.get('/api/games/:id', (req, res) => {
+  const game = findGame(req.params.id)
+  if (!game) return res.status(404).json({ error: 'game_not_found' })
+  res.json(game)
+})
+
+// Players
 app.post('/api/players', async (req, res) => {
   const parsed = joinSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_player', issues: parsed.error.issues })
   const now = Date.now()
-  let player = state.players.find(p => p.id === parsed.data.id)
-  if (player) { player.name = parsed.data.name; player.status = 'ready'; player.lastSeen = now }
-  else { player = { id: parsed.data.id, name: parsed.data.name, elo: 1200, wins: 0, losses: 0, status: 'ready', lastSeen: now }; state.players.push(player) }
-  if (db) await db.execute({ sql: 'INSERT INTO players(id,name,elo,wins,losses,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,elo=excluded.elo,updated_at=excluded.updated_at', args: [player.id, player.name, player.elo, player.wins, player.losses, new Date().toISOString()] })
+  let player = state.players.find((entry) => entry.id === parsed.data.id)
+  if (player) {
+    player.name = parsed.data.name
+    player.status = 'ready'
+    player.lastSeen = now
+  } else {
+    player = { id: parsed.data.id, name: parsed.data.name, elo: 1200, wins: 0, losses: 0, status: 'ready', lastSeen: now }
+    state.players.push(player)
+  }
+  await runDb(
+    'INSERT INTO players(id,name,elo,wins,losses,updated_at) VALUES(?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,elo=excluded.elo,wins=excluded.wins,losses=excluded.losses,updated_at=excluded.updated_at',
+    [player.id, player.name, player.elo, player.wins, player.losses, new Date().toISOString()],
+  )
   io.emit('players:update', state.players)
   res.json(player)
 })
 
+app.get('/api/players/:id', (req, res) => {
+  const player = state.players.find((entry) => entry.id === req.params.id)
+  if (!player) return res.status(404).json({ error: 'player_not_found' })
+  const history = state.matches
+    .filter((match) => match.status === 'finished' && match.playerIds.includes(player.id))
+    .map((match) => ({
+      matchId: match.id,
+      gameName: match.gameName,
+      won: match.winnerId === player.id,
+      finishedAt: match.finishedAt ?? match.startedAt,
+    }))
+  res.json({ player, history })
+})
+
+// Matches
 app.post('/api/matches', async (req, res) => {
   const parsed = matchSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_match', issues: parsed.error.issues })
-  const match = { id: randomUUID(), gameId: parsed.data.gameId, gameName: parsed.data.gameName, playerIds: parsed.data.playerIds, format: parsed.data.format, status: 'waiting' as const, startedAt: Date.now() }
+  const { playerIds } = parsed.data
+  if (playerIds[0] === playerIds[1]) return res.status(400).json({ error: 'same_player_not_allowed' })
+  const [first, second] = playerIds.map((id) => state.players.find((entry) => entry.id === id))
+  if (!first || !second) return res.status(400).json({ error: 'player_not_found' })
+  const game = findGame(parsed.data.gameId)
+  const gameState = createMatchState(parsed.data.gameId, playerIds)
+  const match: Match = {
+    id: randomUUID(),
+    gameId: parsed.data.gameId,
+    gameName: game?.name ?? parsed.data.gameName,
+    playerIds,
+    format: parsed.data.format,
+    status: gameState ? 'playing' : 'waiting',
+    startedAt: Date.now(),
+  }
+  if (gameState) {
+    match.gameState = gameState
+    match.replay = buildReplay(gameState, [])
+  }
   state.matches.push(match)
-  if (db) await db.execute({ sql: 'INSERT INTO matches(id,game_id,player_ids,format,status,started_at) VALUES(?,?,?,?,?,?)', args: [match.id, match.gameId, JSON.stringify(match.playerIds), match.format, match.status, new Date(match.startedAt).toISOString()] })
+  await runDb(
+    'INSERT INTO matches(id,game_id,player_ids,format,status,started_at,replay_json) VALUES(?,?,?,?,?,?,?)',
+    [
+      match.id,
+      match.gameId,
+      JSON.stringify(match.playerIds),
+      match.format,
+      match.status,
+      new Date(match.startedAt).toISOString(),
+      JSON.stringify(match.replay ?? null),
+    ],
+  )
   io.emit('match:update', match)
   res.status(201).json(match)
 })
 
 app.post('/api/matches/:id/result', async (req, res) => {
-  const match = state.matches.find(m => m.id === req.params.id)
+  const match = state.matches.find((entry) => entry.id === req.params.id)
   if (!match) return res.status(404).json({ error: 'match_not_found' })
-  const parsed = z.object({ winnerId: z.string(), replay: z.unknown().optional() }).safeParse(req.body)
+  if (match.status === 'finished') return res.status(409).json({ error: 'match_already_finished' })
+  const parsed = resultSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_result' })
   if (!match.playerIds.includes(parsed.data.winnerId)) return res.status(400).json({ error: 'winner_not_in_match' })
-  match.status = 'finished'; match.winnerId = parsed.data.winnerId; match.replay = parsed.data.replay
-  const [a, b] = match.playerIds.map(id => state.players.find(p => p.id === id)).filter(Boolean) as typeof state.players
-  if (a && b) { const result = eloUpdate(a.elo, b.elo, a.id === parsed.data.winnerId); a.elo = result.a; b.elo = result.b; a.wins += a.id === parsed.data.winnerId ? 1 : 0; a.losses += a.id === parsed.data.winnerId ? 0 : 1; b.wins += b.id === parsed.data.winnerId ? 1 : 0; b.losses += b.id === parsed.data.winnerId ? 0 : 1 }
-  if (db) await db.execute({ sql: 'UPDATE matches SET winner_id=?,status=?,replay_json=?,finished_at=? WHERE id=?', args: [parsed.data.winnerId, 'finished', JSON.stringify(parsed.data.replay ?? null), new Date().toISOString(), match.id] })
-  io.emit('match:finished', match); io.emit('players:update', state.players)
+  await finalizeMatch(match, parsed.data.winnerId, parsed.data.replay)
   res.json(match)
 })
 
+app.post('/api/matches/:id/action', async (req, res) => {
+  const match = state.matches.find((entry) => entry.id === req.params.id)
+  if (!match) return res.status(404).json({ error: 'match_not_found' })
+  if (match.status === 'finished') return res.status(409).json({ error: 'match_already_finished' })
+  const parsed = matchActionSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_action' })
+  const { playerId } = parsed.data
+  const action = parsed.data.action as unknown as GameAction
+  if (typeof action.type !== 'string') return res.status(400).json({ error: 'invalid_action' })
+  if (!match.playerIds.includes(playerId)) return res.status(403).json({ error: 'player_not_in_match' })
+  const engine = getEngine(match.gameId)
+  if (!engine) return res.status(400).json({ error: 'game_engine_not_found' })
+  if (!match.gameState) {
+    match.gameState = engine.createInitialState(match.playerIds, { seed: Date.now() % 1_000_000, difficulty: 'normal' })
+    match.status = 'playing'
+    match.replay = buildReplay(match.gameState, existingReplayActions(match.replay))
+  }
+  const outcome = engine.applyAction(match.gameState, playerId, action)
+  if (outcome.error) return res.status(400).json({ error: 'invalid_action', message: outcome.error })
+  match.gameState = outcome.state
+  const actions = [...existingReplayActions(match.replay), { playerId, action, at: Date.now() }]
+  const replay = buildReplay(outcome.state, actions)
+  match.replay = replay
+  await runDb(
+    'INSERT INTO match_turns(match_id,turn_number,player_id,move_json,timestamp) VALUES(?,?,?,?,?)',
+    [match.id, outcome.state.turn, playerId, JSON.stringify(action), new Date().toISOString()],
+  )
+  const finished = outcome.state.status === 'finished'
+  if (finished) {
+    await finalizeMatch(match, outcome.state.winnerId, replay)
+  } else {
+    await runDb('UPDATE matches SET status=?,replay_json=? WHERE id=?', [
+      'playing',
+      JSON.stringify(replay),
+      match.id,
+    ])
+    io.emit('match:update', match)
+  }
+  res.json(match)
+})
+
+// Challenges
+app.post('/api/challenges', (req, res) => {
+  const parsed = challengeSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_challenge', issues: parsed.error.issues })
+  if (parsed.data.fromId === parsed.data.toId) return res.status(400).json({ error: 'same_player_not_allowed' })
+  const from = state.players.find((entry) => entry.id === parsed.data.fromId)
+  const to = state.players.find((entry) => entry.id === parsed.data.toId)
+  if (!from || !to) return res.status(400).json({ error: 'player_not_found' })
+  const game = findGame(parsed.data.gameId)
+  if (!game) return res.status(400).json({ error: 'game_not_found' })
+  const challenge: Challenge = {
+    id: randomUUID(),
+    fromId: from.id,
+    toId: to.id,
+    gameId: game.id,
+    gameName: game.name,
+    format: parsed.data.format,
+    status: 'pending',
+    createdAt: Date.now(),
+  }
+  state.challenges.push(challenge)
+  io.emit('challenges:update', state.challenges)
+  res.status(201).json(challenge)
+})
+
+app.post('/api/challenges/:id/respond', async (req, res) => {
+  const challenge = state.challenges.find((entry) => entry.id === req.params.id)
+  if (!challenge) return res.status(404).json({ error: 'challenge_not_found' })
+  if (challenge.status !== 'pending') return res.status(409).json({ error: 'challenge_already_resolved' })
+  const parsed = challengeResponseSchema.safeParse(req.body)
+  if (!parsed.success) return res.status(400).json({ error: 'invalid_response' })
+
+  if (!parsed.data.accept) {
+    challenge.status = 'declined'
+    io.emit('challenges:update', state.challenges)
+    return res.json({ challenge })
+  }
+
+  challenge.status = 'accepted'
+  const matchPlayerIds = [challenge.fromId, challenge.toId]
+  const gameState = createMatchState(challenge.gameId, matchPlayerIds)
+  const match: Match = {
+    id: randomUUID(),
+    gameId: challenge.gameId,
+    gameName: challenge.gameName,
+    playerIds: matchPlayerIds,
+    format: challenge.format,
+    status: gameState ? 'playing' : 'waiting',
+    startedAt: Date.now(),
+  }
+  if (gameState) {
+    match.gameState = gameState
+    match.replay = buildReplay(gameState, [])
+  }
+  state.matches.push(match)
+  await runDb(
+    'INSERT INTO matches(id,game_id,player_ids,format,status,started_at,replay_json) VALUES(?,?,?,?,?,?,?)',
+    [
+      match.id,
+      match.gameId,
+      JSON.stringify(match.playerIds),
+      match.format,
+      match.status,
+      new Date(match.startedAt).toISOString(),
+      JSON.stringify(match.replay ?? null),
+    ],
+  )
+  io.emit('challenges:update', state.challenges)
+  io.emit('match:update', match)
+  res.status(201).json({ challenge, match })
+})
+
+// Music queue
 app.post('/api/music', async (req, res) => {
   const parsed = musicSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_song', issues: parsed.error.issues })
-  const url = new URL(parsed.data.url)
-  if (!['youtube.com','www.youtube.com','youtu.be','m.youtube.com','music.youtube.com'].includes(url.hostname)) return res.status(400).json({ error: 'youtube_url_required' })
-  const song = { id: randomUUID(), title: parsed.data.title ?? 'YouTube Request', url: parsed.data.url, requestedBy: parsed.data.requestedBy, status: 'queued' as const }
+  let url: URL
+  try {
+    url = new URL(parsed.data.url)
+  } catch {
+    return res.status(400).json({ error: 'invalid_song' })
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return res.status(400).json({ error: 'youtube_url_required' })
+  if (!ALLOWED_YOUTUBE_HOSTS.has(url.hostname)) return res.status(400).json({ error: 'youtube_url_required' })
+  const song: Song = {
+    id: randomUUID(),
+    title: parsed.data.title?.trim() || 'YouTube Request',
+    url: parsed.data.url,
+    requestedBy: parsed.data.requestedBy,
+    status: 'queued',
+  }
   state.musicQueue.push(song)
-  if (db) await db.execute({ sql: 'INSERT INTO music_queue(id,title,url,requested_by,status,created_at) VALUES(?,?,?,?,?,?)', args: [song.id, song.title, song.url, song.requestedBy, song.status, new Date().toISOString()] })
+  await runDb(
+    'INSERT INTO music_queue(id,title,url,requested_by,status,created_at) VALUES(?,?,?,?,?,?)',
+    [song.id, song.title, song.url, song.requestedBy, song.status, new Date().toISOString()],
+  )
   io.emit('music:queue', state.musicQueue)
   res.status(201).json(song)
 })
 
-app.delete('/api/music/:id', (req, res) => { state.musicQueue = state.musicQueue.filter(song => song.id !== req.params.id); io.emit('music:queue', state.musicQueue); res.status(204).end() })
+app.post('/api/music/:id/play', async (req, res) => {
+  const song = state.musicQueue.find((entry) => entry.id === req.params.id)
+  if (!song) return res.status(404).json({ error: 'song_not_found' })
+  for (const entry of state.musicQueue) entry.status = 'queued'
+  song.status = 'playing'
+  await Promise.all(
+    state.musicQueue.map((entry) =>
+      runDb('UPDATE music_queue SET status=? WHERE id=?', [entry.status, entry.id]),
+    ),
+  )
+  io.emit('music:queue', state.musicQueue)
+  res.json(song)
+})
 
-// Scene Management
-app.get('/api/scenes', async (_, res) => {
+app.delete('/api/music/:id', async (req, res) => {
+  state.musicQueue = state.musicQueue.filter((song) => song.id !== req.params.id)
+  await runDb('DELETE FROM music_queue WHERE id=?', [req.params.id])
+  io.emit('music:queue', state.musicQueue)
+  res.status(204).end()
+})
+
+// Scene management
+app.get('/api/scenes', async (_req, res) => {
   if (db) {
-    const result = await db.execute('SELECT * FROM scenes ORDER BY order_index ASC')
-    const scenes = result.rows.map(row => ({
-      id: row.id as string,
-      name: row.name as string,
-      elements: JSON.parse(row.elements_json as string),
-      order_index: row.order_index as number
-    }))
-    state.scenes = scenes
+    try {
+      const result = await db.execute('SELECT * FROM scenes ORDER BY order_index ASC')
+      if (result.rows.length > 0) {
+        state.scenes = result.rows.map((row) => ({
+          id: asString(row.id),
+          name: asString(row.name, 'Scene'),
+          elements: parseJson<SceneElement[]>(row.elements_json, []),
+          order_index: asNumber(row.order_index, 0),
+        }))
+      }
+    } catch (error) {
+      console.warn('[db] could not load scenes:', error instanceof Error ? error.message : error)
+    }
   }
   res.json(state.scenes)
 })
@@ -132,67 +686,161 @@ app.get('/api/scenes', async (_, res) => {
 app.post('/api/scenes', async (req, res) => {
   const parsed = sceneSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_scene', issues: parsed.error.issues })
-  const scene = { ...parsed.data, order_index: parsed.data.order_index ?? state.scenes.length }
-  state.scenes.push(scene)
-  if (db) {
-    await db.execute({
-      sql: 'INSERT INTO scenes(id, name, elements_json, order_index, updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, elements_json=excluded.elements_json, order_index=excluded.order_index, updated_at=excluded.updated_at',
-      args: [scene.id, scene.name, JSON.stringify(scene.elements), scene.order_index, new Date().toISOString()]
-    })
-  }
+  const scene: PersistedScene = { ...parsed.data, order_index: parsed.data.order_index ?? state.scenes.length }
+  const existingIndex = state.scenes.findIndex((entry) => entry.id === scene.id)
+  if (existingIndex >= 0) state.scenes[existingIndex] = scene
+  else state.scenes.push(scene)
+  await runDb(
+    'INSERT INTO scenes(id, name, elements_json, order_index, updated_at) VALUES(?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name, elements_json=excluded.elements_json, order_index=excluded.order_index, updated_at=excluded.updated_at',
+    [scene.id, scene.name, JSON.stringify(scene.elements), scene.order_index, new Date().toISOString()],
+  )
   io.emit('scenes:update', state.scenes)
   res.status(201).json(scene)
 })
 
 app.delete('/api/scenes/:id', async (req, res) => {
-  state.scenes = state.scenes.filter(s => s.id !== req.params.id)
-  if (db) await db.execute({ sql: 'DELETE FROM scenes WHERE id = ?', args: [req.params.id] })
+  state.scenes = state.scenes.filter((scene) => scene.id !== req.params.id)
+  await runDb('DELETE FROM scenes WHERE id = ?', [req.params.id])
   io.emit('scenes:update', state.scenes)
   res.status(204).end()
 })
 
+// Twitch integration
+app.get('/api/twitch/status', (_req, res) =>
+  res.json({
+    authenticated: Boolean(process.env.TWITCH_ACCESS_TOKEN),
+    configured: Boolean(process.env.TWITCH_CLIENT_ID && process.env.TWITCH_CLIENT_SECRET),
+    channel: process.env.TWITCH_CHANNEL ? '[configured]' : null,
+  }),
+)
 
-app.get('/api/twitch/status', (_, res) => res.json({ authenticated: Boolean(process.env.TWITCH_ACCESS_TOKEN), channel: process.env.TWITCH_CHANNEL ? '[configured]' : null }))
 app.get('/api/twitch/login', (req, res) => {
-  if (!process.env.TWITCH_CLIENT_ID || !req.query.redirect_uri) return res.status(400).json({ error: 'twitch_oauth_not_configured' })
+  if (!process.env.TWITCH_CLIENT_ID || !req.query.redirect_uri) {
+    return res.status(400).json({ error: 'twitch_oauth_not_configured' })
+  }
   const redirectUri = String(req.query.redirect_uri)
+  try {
+    const parsed = new URL(redirectUri)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('invalid protocol')
+  } catch {
+    return res.status(400).json({ error: 'invalid_redirect_uri' })
+  }
   const scopes = 'channel:read:stream_status channel:manage:broadcast chat:read chat:edit'
-  res.redirect(`https://id.twitch.tv/oauth2/authorize?client_id=${encodeURIComponent(process.env.TWITCH_CLIENT_ID)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes)}`)
+  res.redirect(
+    `https://id.twitch.tv/oauth2/authorize?client_id=${encodeURIComponent(process.env.TWITCH_CLIENT_ID)}&redirect_uri=${encodeURIComponent(redirectUri)}&response_type=code&scope=${encodeURIComponent(scopes)}`,
+  )
 })
 
 app.post('/api/twitch/callback', async (req, res) => {
   const parsed = z.object({ code: z.string().min(1), redirectUri: z.string().url() }).safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_callback' })
-  if (!process.env.TWITCH_CLIENT_ID || !process.env.TWITCH_CLIENT_SECRET) return res.status(503).json({ error: 'twitch_oauth_not_configured' })
-  const response = await fetch('https://id.twitch.tv/oauth2/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ client_id: process.env.TWITCH_CLIENT_ID, client_secret: process.env.TWITCH_CLIENT_SECRET, code: parsed.data.code, grant_type: 'authorization_code', redirect_uri: parsed.data.redirectUri }) })
-  if (!response.ok) return res.status(response.status).json({ error: 'twitch_token_exchange_failed' })
-  const payload = await response.json() as { access_token: string }
-  process.env.TWITCH_ACCESS_TOKEN = payload.access_token
-  res.json({ authenticated: true })
+  if (!process.env.TWITCH_CLIENT_ID || !process.env.TWITCH_CLIENT_SECRET) {
+    return res.status(503).json({ error: 'twitch_oauth_not_configured' })
+  }
+  try {
+    const response = await fetch('https://id.twitch.tv/oauth2/token', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({
+        client_id: process.env.TWITCH_CLIENT_ID,
+        client_secret: process.env.TWITCH_CLIENT_SECRET,
+        code: parsed.data.code,
+        grant_type: 'authorization_code',
+        redirect_uri: parsed.data.redirectUri,
+      }),
+    })
+    if (!response.ok) return res.status(response.status).json({ error: 'twitch_token_exchange_failed' })
+    const payload = (await response.json()) as { access_token: string }
+    process.env.TWITCH_ACCESS_TOKEN = payload.access_token
+    res.json({ authenticated: true })
+  } catch {
+    res.status(502).json({ error: 'twitch_unreachable' })
+  }
 })
 
-io.on('connection', socket => {
+// Real-time Socket.IO events
+io.on('connection', (socket) => {
   socket.emit('studio:state', state)
-  socket.on('heartbeat', ({ id }) => { const player = state.players.find(p => p.id === id); if (player) { player.lastSeen = Date.now(); if (player.status === 'inactive') player.status = 'ready' } })
-  socket.on('chat:message', message => io.emit('chat:message', message))
+  socket.emit('challenges:update', state.challenges)
+
+  socket.on('heartbeat', (payload: unknown) => {
+    const parsed = heartbeatSchema.safeParse(payload)
+    if (!parsed.success) return
+    const player = state.players.find((entry) => entry.id === parsed.data.id)
+    if (!player) return
+    player.lastSeen = Date.now()
+    if (player.status === 'inactive') {
+      player.status = 'ready'
+      io.emit('players:update', state.players)
+    }
+  })
+
+  socket.on('chat:message', (payload: unknown) => {
+    const parsed = chatSchema.safeParse(payload)
+    if (!parsed.success) return
+    io.emit('chat:message', {
+      id: randomUUID(),
+      playerId: parsed.data.playerId,
+      name: parsed.data.name?.trim() || 'Gast',
+      text: parsed.data.text,
+      timestamp: Date.now(),
+    })
+  })
+
   socket.on('disconnect', () => undefined)
 })
 
 const inactivityTimer = setInterval(() => {
   const cutoff = Date.now() - Number(process.env.PLAYER_INACTIVITY_MS ?? 300000)
   let changed = false
-  for (const player of state.players) if (player.status !== 'playing' && player.lastSeen < cutoff) { player.status = 'inactive'; changed = true }
+  for (const player of state.players) {
+    if (player.status !== 'playing' && player.lastSeen < cutoff) {
+      player.status = 'inactive'
+      changed = true
+    }
+  }
   if (changed) io.emit('players:update', state.players)
 }, 15000)
+
+// API 404 handler and global error handler
+app.use('/api', (_req, res) => res.status(404).json({ error: 'not_found' }))
+
+app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
+  const message = error instanceof Error ? error.message : 'unknown_error'
+  if (message.includes('entity.parse.failed')) {
+    return res.status(400).json({ error: 'invalid_json' })
+  }
+  console.error('[server] unhandled error:', error)
+  res.status(500).json({ error: 'internal_error' })
+})
 
 const port = Number(process.env.PORT || 8787)
 if (process.env.NODE_ENV === 'production') {
   const buildPath = path.join(process.cwd(), 'dist')
   if (existsSync(buildPath)) {
     app.use(express.static(buildPath))
-    app.use((req, res, next) => { if (req.method === 'GET' && req.accepts('html')) res.sendFile(path.join(buildPath, 'index.html')); else next() })
+    app.use((req, res, next) => {
+      if (req.method === 'GET' && req.accepts('html')) res.sendFile(path.join(buildPath, 'index.html'))
+      else next()
+    })
   }
 }
 
-httpServer.listen(port, () => { console.log(`Twitch Studio server listening on ${port}`) })
-process.on('SIGTERM', () => { clearInterval(inactivityTimer); httpServer.close(() => process.exit(0)) })
+httpServer.listen(port, '0.0.0.0', () => {
+  console.log(`Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage)`)
+})
+
+let shuttingDown = false
+function shutdown(signal: string) {
+  if (shuttingDown) return
+  shuttingDown = true
+  console.log(`[server] ${signal} received, shutting down...`)
+  clearInterval(inactivityTimer)
+  clearInterval(cleanupTimer)
+  io.close()
+  httpServer.close(() => process.exit(0))
+  const forceExit = setTimeout(() => process.exit(0), 5000)
+  forceExit.unref()
+}
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))

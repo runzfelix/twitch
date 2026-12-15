@@ -1,27 +1,28 @@
-
 # Twitch Studio Development Progress
 
 ## 1. OBS-ÄHNLICHER STUDIO-EDITOR
-- [ ] Erweiterte Szenen-Verwaltung (Szenen-CRUD, Sortierung, Duplizieren)
-- [ ] Alle Quellenarten implementieren (Kamera, Mikro, Browser, etc.)
-- [ ] Drag & Drop + Resize + Rotation (Touch & Mouse)
-- [ ] Ebenen-Management (Vorne/Hinten, Sperren, Sichtbarkeit)
+- [x] Erweiterte Szenen-Verwaltung (Szenen-CRUD, Sortierung, Duplizieren)
+- [x] Alle Quellenarten implementieren (Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik, Text, Video, Bild, Browser)
+- [x] Drag & Drop + Resize + Rotation (Touch & Mouse) inkl. Pfeiltasten-Nudging
+- [x] Ebenen-Management (Vorne/Hinten, Sperren, Sichtbarkeit)
 - [ ] Studio-Modus (Preview vs. Program)
-- [x] Turso-Speicherung für Szenen & Layouts
-- [ ] Erweiterte Textformatierung
+- [x] Turso-Speicherung für Szenen & Layouts (zusätzlich localStorage)
+- [ ] Erweiterte Textformatierung (aktuell Text, Farbe, Schriftgröße)
 
 ## 2. KAMERA, AUDIO UND BILDÜBERTRAGUNG
-- [ ] Web Audio Graph Integration
-- [ ] Mikrofon-Pegel & Fader (RMS/Peak)
-- [ ] Kamera- & Bildschirmfreigabe-Integration
+- [x] Web Audio Analyser für Mikrofon-Pegel
+- [x] Mikrofon-Pegel (RMS-Meter im Mixer und als Szenenquelle); Fader separat
+- [x] Kamera- & Bildschirmfreigabe-Integration
 - [ ] Noise-Suppression & Monitoring Optionen
-- [ ] Berechtigungs-Handling & Gerätewechsel
+- [x] Berechtigungs-Handling & Gerätewechsel
 
 ## 3. STREAMING UND TWITCH
-- [ ] Twitch OAuth (Authorization Code Flow) + Refresh Token
-- [ ] Twitch API Integration (Status, Title, Category)
+- [x] Twitch OAuth (Authorization Code Flow) + Status
+- [ ] Twitch Refresh Token & Token-Persistenz in DB
+- [x] Twitch API Status-Endpunkt (Basis)
+- [ ] Twitch API Titel/Kategorie ändern
 - [ ] Twitch Chat Integration (EventSub/IRC)
-- [ ] !sr-Queue System
+- [x] !sr-Queue System (YouTube-Validierung, Queue, Play-Status)
 - [ ] Command Handler (!lobby, !match, etc.)
 - [ ] FFmpeg Media-Pfad (RTMP Ingest/Egress)
 
@@ -29,41 +30,43 @@
 - [x] Basis Express + Socket.IO
 - [x] Vollständige Datenmodelle (User, Match, Replay, etc.)
 - [x] Zod-Validierung für alle Inputs
-- [ ] Rate-Limiting & Security
-- [ ] Graceful Shutdown & Health Checks
+- [x] Rate-Limiting & Security (Header, Body-Limit, Fehlerbehandlung)
+- [x] Graceful Shutdown & Health Checks
 
 ## 5. MATCHMAKING UND LOBBY
-- [ ] Vollständiger Challenge-Workflow (Request/Accept/Decline)
-- [ ] Spieler-Profile (Elo History, Stats)
-- [ ] Inaktivitätserkennung (Heartbeats)
-- [ ] Rejoin-Logik & Match-Recovery
+- [x] Vollständiger Challenge-Workflow (Request/Accept/Decline)
+- [x] Spieler-Profile (Elo History, Stats)
+- [x] Inaktivitätserkennung (Heartbeats)
+- [x] Rejoin-Logik & Match-Recovery (localStorage-Rejoin, DB-Restore)
 
 ## 6. DIE 50 SPIELE
-- [ ] Spiel-Engine Interface (Match/Player/Turn)
-- [ ] Referenz-Spiel Implementierung
-- [ ] Ausrollen der 50 Spiele (modular)
-- [ ] Server-seitige Validierung & Replays
+- [x] 50-Spiele-Katalog mit Kategorien, Beschreibungen, Suche
+- [x] Spiel-Engine Interface (Match/Player/Turn) unter `src/engine/`
+- [x] Referenz-Spiel Implementierung
+- [x] Ausrollen der 50 Spiele (modular, alle spielbar gegen Bot und online)
+- [x] Server-seitige Validierung & Replays pro Spiel
 
 ## 7. MUSIK UND AUDIO-VISUALIZER
-- [ ] YouTube-SR Integration & Rechteprüfung
-- [ ] Web Audio Visualizer (Presets: Bar, Circle, etc.)
-- [ ] Visualizer als Szenen-Quelle
+- [x] YouTube-SR Integration & Rechteprüfung (serverseitige URL-Validierung)
+- [x] Web Audio Visualizer (Presets: Balken, Kreis, Welle)
+- [x] Visualizer als Szenen-Quelle
+- [ ] Direkte Audio-Wiedergabe im Browser (aktuell YouTube-Link)
 
 ## 8. REPLAY UND SPEICHERUNG
-- [ ] JSON-basierter Replay-Standard
-- [ ] Replay-Viewer in der Arena
+- [x] JSON-basierter Replay-Standard (Spielstand + Aktionen in Match/API/DB)
+- [ ] Animierter Schritt-für-Schritt-Replay-Viewer in der Arena
 
 ## 9. DESIGN & RESPONSIVENESS
-- [ ] iPad-Optimierung (Touch-Targets, Layout)
-- [ ] Hoch-DPI Support
-- [ ] Barrierefreiheit (Labels, Focus)
+- [x] iPad-Optimierung (responsive Grids, Touch-Targets, Pointer Events)
+- [x] Hoch-DPI Support (SVG-Icons, skalierbare Stage/Canvas)
+- [x] Barrierefreiheit (Labels, aria-Attribute, Focus-Styles)
 
 ## 10. TESTS & QUALITÄT
-- [ ] Unit-Tests (Elo, Logic)
-- [ ] API- & Socket-Tests
+- [x] Unit-Tests (Elo, Logik, Katalog)
+- [x] API- & Socket-Tests
 - [x] Build & Linting Fixes
 
 ## 11. DEPLOYMENT
-- [ ] Render-Konfiguration
-- [ ] Docker-Finalisierung
-- [ ] CI/CD (GitHub Actions)
+- [x] Render-Konfiguration
+- [x] Docker-Finalisierung (inkl. Healthcheck und vollständiger Laufzeitdateien)
+- [x] CI/CD (GitHub Actions)

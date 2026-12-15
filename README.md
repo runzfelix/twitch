@@ -1,114 +1,244 @@
 # Twitch Studio
 
-Twitch Studio is a browser-based streaming control surface prototype built with React, TypeScript, Vite, Express, and Socket.IO. It includes a draggable/rotatable OBS-style scene canvas, source management, audio mixer UI, screen and camera controls, scene persistence, arena lobby concepts, game catalog, music queue UI, and an animated visualizer.
+Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständig spielbaren Minigames, gebaut mit React 19, TypeScript, Vite, Express 5, Socket.IO, Zod und optional Turso/libSQL.
 
-## Included now
+## Enthaltene Features
 
-- OBS-style workspace: scene list, source list, preview canvas, properties panel
-- Drag, resize, rotate, add, rename, and remove canvas sources
-- Scene persistence through browser local storage
-- Arena, Lobby, and Music/Visualizer example scenes
-- Camera, microphone, and screen-share browser actions
-- Live control state and reconnect configuration UI
-- Real-time Socket.IO lobby, chat, match, and music-queue backend
-- Health and state API endpoints
-- Render and Docker deployment files
+### Studio (`/`)
+- OBS-artiger Workspace mit Szenenliste, Quellenliste, 16:9-Bühne und Eigenschaften-Panel
+- Szenen-CRUD, Umbenennen, Sortieren, Duplizieren und Löschen
+- Quellen: Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik-Visualizer, Text, Video, Bild und Browser
+- Drag & Drop, Resize und Rotation per Maus oder Touch, Pfeiltasten-Nudging und Entf-Shortcut
+- Ebenen-Management (Vordergrund/Hintergrund), Sperren, Sichtbarkeit, Deckkraft und Rotation
+- Szenen werden lokal im `localStorage` gespeichert und können über die API in Turso/Server gespeichert und geladen werden
+- Medien-Mixer: Kamera, Bildschirmfreigabe und Mikrofon mit Geräteauswahl, Fehlerbehandlung und RMS-Pegelanzeige
+- Musik-Queue mit YouTube-URL-Prüfung und Visualizer-Presets (Balken, Kreis, Welle)
+- Twitch-Status und OAuth-Login/Callback-Flow (Konfiguration über Server-Umgebungsvariablen)
 
-## Important production boundary
+### Lobby (`/lobby`)
+- Spieler-Join mit lokal gespeicherter Identität, Auto-Rejoin, Heartbeats und Inaktivitätsstatus
+- Rangliste mit Elo, Siegen/Niederlagen und Profil-Modal mit Match-Historie
+- Herausforderungs-Workflow (senden, annehmen, ablehnen) und automatische Match-Erstellung inklusive initialem Spielstand
+- Live-Chat über Socket.IO
+- Gemeinsame Musik-Queue mit Visualizer
+- Katalog mit 50 Spielen, Kategorien, Suche und Auswahl für Herausforderungen
+- Direkte „Spielen“-Buttons für lokale Bot-Partien und aktive Online-Matches
 
-A browser cannot safely store a Twitch stream key or publish RTMP video without a compliant backend/media pipeline. Twitch OAuth and stream credentials must remain server-side. RTMP production normally uses FFmpeg, OBS-compatible ingest, or an approved cloud media relay. Also obtain all required rights and Twitch API permissions before streaming music or using public chat automation.
+### Spielen (`/play`)
+- 50 echte, spielbare Spiele mit gemeinsamer Engine-Architektur unter `src/engine/` (Grid-, Choice-, Input-, Memory-, Reflex-, Strategie- und Brettspiel-Engines)
+- Lokales Solo-Duell gegen den Bot mit drei Schwierigkeitsstufen, Neustart, Ergebnisanzeige und lokaler Historie
+- Online-Matches unter `/play/:matchId` mit serverseitiger Zugvalidierung, Live-Updates per Socket.IO und Spielerperspektive
+- Server berechnet Ergebnis und Elo, speichert `gameState` sowie alle Aktionen im Replay (`replay_json`) und persistiert Züge in `match_turns`
+- Unterstützte Spiele: Tic Tac Toe, Vier Gewinnt, Schach Blitz, Dame, Reversi, Backgammon-Race, Mühle, Go 9x9, Checkers, Connect Five, Asteroids, Pong Duel, Snake, Breakout, Space Invaders, Flappy Dash, Brick Blaster, Racer 2D, Tank Arena, Laser Maze, Memory Match, Simon Says, Card Recall, Number Grid, Pattern Path, Emoji Pairs, Sequence Echo, Tile Flip, Word Memory, Color Count, Reaction Tap, Whack A Mole, Quick Draw, Target Rush, Color Reflex, Go No Go, Aim Trainer, Typing Sprint, Balance Beam, Catch The Light, Tower Defense, Schach Taktik, Colony Build, Island Control, Mine Sweeper, Sudoku Duell, Chess Puzzle, Resource Race, Dungeon Tactics und Fleet Command
+- Keine Chart-Libraries: Visualisierungen und Spielbretter nutzen SVG/CSS
 
-## Run locally
+### Backend
+- REST-API mit Zod-Validierung für alle Eingaben
+- Socket.IO-Echtzeitereignisse für Spieler, Matches (`match:update`, `match:finished`), Herausforderungen, Musik, Szenen und Chat
+- Rate-Limiting, Security-Header, CORS, begrenzte Body-Größe, JSON-404/Error-Handler und Graceful Shutdown
+- Turso-Persistenz, sobald `TURSO_DATABASE_URL` gesetzt ist, inklusive Schema-Erstellung und Laden des Zustands beim Start; sonst In-Memory-Betrieb
+- Health-Endpunkt `/api/health`
 
-Requirements: Node.js 22+
+## Voraussetzungen
 
-```powershell
-npm.cmd install
-npm.cmd run dev:full
+- Node.js 22+
+- npm
+- Git (für den Push zu GitHub)
+
+## Lokal starten
+
+```bash
+npm ci
+cp .env.example .env
+npm run dev:full
 ```
-
-Open:
 
 - Studio: http://localhost:5173
+- Lobby: http://localhost:5173/lobby
+- Spielen: http://localhost:5173/play
 - API: http://localhost:8787/api/health
 
-## Build
+Im Dev-Modus proxied Vite `/api` und `/socket.io` an das Backend. `.env` wird vom Server automatisch gelesen (nur Server-Secrets, niemals mit `VITE_` prefixen).
 
-```powershell
-npm.cmd run build
-npm.cmd run preview
+### Hinweis für Termux/Android
+
+Auf Android unterstützen einige native npm-Pakete (`libsql`, `@rolldown/binding-android-arm64`) die Plattform nicht direkt. Lokal unter Termux funktioniert die Installation so:
+
+```bash
+npm install --force
+npm install --no-save --force @rolldown/binding-wasm32-wasi@1.4.0
 ```
 
-## Environment
+TypeScript ist aus demselben Grund auf `~5.9.3` gepinnt (die JS-Implementierung läuft plattformunabhängig). Auf Linux/macOS/Render funktioniert `npm ci` ohne diesen Workaround.
 
-Copy `.env.example` to `.env` and fill only server-side secrets. Never prefix Twitch secrets or database auth tokens with `VITE_`.
+## Scripts
 
-## Persistence
-
-The initial release persists scene layout locally in `localStorage`. The Express backend has in-memory lobby, match, and music state suitable for development and demos. For production, connect Turso or another database in `server.ts`, use migrations, and persist players, Elo/rating history, matches, replays, scenes, music queue, and audit events.
-
-## Render deployment
-
-1. Push the project to GitHub.
-2. Create a Render Web Service.
-3. Select Docker or Node runtime.
-4. Set environment variables from `.env.example`.
-5. Deploy the repository.
-6. Confirm `/api/health` responds successfully.
-
-## Roadmap
-
-- Turso/Drizzle migrations and authentication
-- Twitch OAuth, EventSub, chat commands, moderation, and stream ingestion
-- FFmpeg or WebRTC media pipeline with automatic reconnect
-- Canvas source resize handles and keyboard nudging
-- Touch-optimized layout for iPad
-- Matchmaking, inactivity timers, Elo, replays, and 50 game catalog entries
-- YouTube playback and rights-compliant audio queue management
-- Multiple configurable visualizer engines
-- OBS-style groups, masks, transitions, audio filters, scenes, and NDI/WebRTC sources
-
-## Implemented
-
-- OBS-style Studio with scenes, sources, drag/resize/rotate controls, mixer UI, and persisted scene layout
-- Public Arena lobby at `/lobby`
-- 50-game arena catalog API
-- Real-time players, matches, lobby, chat, and music queue through Socket.IO
-- Elo calculation and match result API
-- Inactivity status handling
-- Turso persistence when `TURSO_DATABASE_URL` is configured
-- Twitch OAuth token exchange and stream status endpoint
-- YouTube-only server-side music request validation
-- Render, Docker, and health-check configuration
-
-## Run
-
-```powershell
-npm.cmd run dev
-npm.cmd run dev:server
+```bash
+npm run dev:full   # Vite + Express parallel
+npm run build      # Typecheck + Production-Build nach dist/
+npm start          # Express-Server (Production serviert dist/, wenn NODE_ENV=production)
+npm test           # Unit-, Engine- und API/Socket-Integrationstests
+npm run lint       # oxlint (0 Warnings)
+npm run typecheck  # tsc -b
 ```
 
-Studio: `http://localhost:5173`  
-Lobby: `http://localhost:5173/lobby`  
-API: `http://localhost:8787/api/health`
+## Umgebungsvariablen
 
-## Production build
+Siehe `.env.example`:
 
-```powershell
-npm.cmd run build
-npm.cmd start
+- `PORT` (Standard `8787`; Render setzt `PORT` automatisch)
+- `NODE_ENV` (in Produktion `production`, damit Express `dist/` und SPA-Routen ausliefert)
+- `VITE_STUDIO_SERVER` (optional, leer lassen für Dev-Proxy bzw. Same-Origin-Produktion; wird beim Build eingebettet)
+- `CORS_ORIGIN` (optional, Standard: alle Origins)
+- `LOBBY_URL` (optional, Anzeige-Link in der UI, z. B. `https://<dein-service>.onrender.com/lobby`)
+- `RATE_LIMIT_MAX` (Standard `600` Requests/Minute/IP)
+- `PLAYER_INACTIVITY_MS` (Standard `300000`)
+- `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_CHANNEL`, `TWITCH_STREAM_KEY`
+- `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
+
+Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
+
+## API-Überblick
+
+| Methode | Pfad | Zweck |
+| --- | --- | --- |
+| GET | `/api/health` | Health-Check |
+| GET | `/api/state` | Kompletter Lobby-/Studio-Zustand inkl. Matches und Spielständen |
+| GET | `/api/games`, `/api/games/:id` | 50-Spiele-Katalog |
+| POST | `/api/players`, GET `/api/players/:id` | Spieler beitreten, Profil + Historie |
+| POST | `/api/challenges`, `/api/challenges/:id/respond` | Herausforderung senden/beantworten |
+| POST | `/api/matches` | Match anlegen (initialisiert Spielstand, falls Engine vorhanden) |
+| POST | `/api/matches/:id/action` | Zug abgeben; serverseitige Validierung, Zug-Historie, Elo bei Spielende |
+| POST | `/api/matches/:id/result` | Manuelles Ergebnis melden (Fallback) + Elo |
+| GET/POST/DELETE | `/api/music`, `/api/music/:id`, `/api/music/:id/play` | Musik-Queue |
+| GET/POST/DELETE | `/api/scenes`, `/api/scenes/:id` | Szenen-Persistenz |
+| GET | `/api/twitch/status`, `/api/twitch/login` | Twitch-Status/OAuth-Start |
+| POST | `/api/twitch/callback` | Twitch-Authorization-Code-Austausch |
+
+## Persistenz
+
+Szenen liegen im Browser in `localStorage` (automatisch) und können über „Cloud speichern“/„Cloud laden“ zusätzlich über die API gespeichert werden. Ohne `TURSO_DATABASE_URL` hält der Server Spieler, Matches, Musik, Herausforderungen und Szenen im Speicher. Mit Turso werden Tabellen automatisch angelegt und der Zustand beim Start wiederhergestellt. Matches speichern ihren Spielstand und Aktionsverlauf in `replay_json`; einzelne Züge werden in `match_turns` protokolliert.
+
+## Deployment auf Render – Schritt für Schritt
+
+Diese Anleitung ist für ein frisches GitHub-Repository bzw. den ersten Render-Deploy gedacht. Du brauchst nur einen GitHub- und einen Render-Account.
+
+### 1. Änderungen zu GitHub pushen
+
+Im Projektordner (Branch `ki-bearbeitung`):
+
+```bash
+git status
+git add .
+git commit -m "Twitch Studio mit 50 spielbaren Spielen und Online-Play"
+git push -u origin ki-bearbeitung
 ```
 
-Set `NODE_ENV=production` to serve `dist` from Express.
+`.env` ist in `.gitignore` und wird nicht mitgepusht – Secrets gehören ausschließlich in die Render-Umgebungsvariablen.
 
-## Twitch OAuth
+Öffne danach `https://github.com/runzfelix/twitch` und prüfe, ob der Branch `ki-bearbeitung` sichtbar ist.
 
-OAuth must use Twitch HTTPS redirect URLs. Tokens and stream keys remain server-side. Configure `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_CHANNEL`, and `TWITCH_STREAM_KEY`.
+> **Wichtig für Render Blueprint:** `render.yaml` wird von Render aus dem Standard-Branch (meist `main`) gelesen. Wenn du den Blueprint-Weg nutzt, merge den Branch vorher in `main` (oder stelle im Render-Service nachträglich den Branch um):
+>
+> ```bash
+> git checkout main
+> git merge ki-bearbeitung
+> git push origin main
+> ```
+>
+> Alternativ nutzt du den manuellen Web-Service-Weg unten und wählst dort direkt `ki-bearbeitung` als Branch.
 
-## Turso
+### 2. Variante A: Schnellster Weg über Blueprint (`render.yaml`)
 
-Configure `TURSO_DATABASE_URL` and `TURSO_AUTH_TOKEN`. The backend automatically creates player, match, scene, and music tables.
+1. Melde dich bei [render.com](https://render.com) an.
+2. Klicke oben rechts auf **New +** → **Blueprint**.
+3. Verbinde GitHub, falls noch nicht geschehen, und wähle das Repository `runzfelix/twitch` aus.
+4. Render liest `render.yaml` und zeigt den Service `twitch-studio` an. Klicke auf **Apply**.
+5. Render baut mit `npm install && npm run build` und startet mit `npm start`. Die Datei setzt bereits `NODE_ENV=production`, `NODE_VERSION=22` und den Healthcheck `/api/health`.
+6. Warte auf den Status **Live** (der erste Build dauert ca. 1–3 Minuten).
+7. Öffne die angezeigte URL `https://<service-name>.onrender.com`. Prüfe:
+   - `https://<service-name>.onrender.com/api/health` liefert eine JSON-Erfolgsmeldung.
+   - `https://<service-name>.onrender.com/play` zeigt die Spieleauswahl.
+   - `https://<service-name>.onrender.com/lobby` zeigt die Lobby.
 
-## Important limitations
+Falls du optionale Variablen wie Twitch oder Turso brauchst: Im Render-Dashboard den Service öffnen → **Environment** → **Add Environment Variable** → speichern; Render deployt automatisch neu.
 
-Actual video publishing requires a server-side RTMP/WebRTC/FFmpeg media pipeline and cannot be implemented securely in a browser alone. The 50 catalog entries require individual game mechanics and legal assets; this build provides a scalable catalog, lobby, match state, replay storage fields, and result/Elo API. YouTube playback also requires compliance with rights, embedding, and platform API rules.
+### 2. Variante B: Manueller Web Service (ohne `render.yaml`)
+
+1. Render-Dashboard → **New +** → **Web Service**.
+2. Repository `runzfelix/twitch` verbinden. Branch `ki-bearbeitung` (oder `main` nach Merge) auswählen.
+3. Einstellungen setzen:
+   - **Name:** `twitch-studio` (oder frei wählbar)
+   - **Root Directory:** leer lassen
+   - **Runtime:** Node
+   - **Build Command:** `npm install && npm run build`
+   - **Start Command:** `npm start`
+   - **Health Check Path:** `/api/health`
+4. Unter **Environment Variables** diese Werte anlegen:
+
+   | Key | Value | Pflicht? |
+   | --- | --- | --- |
+   | `NODE_ENV` | `production` | Ja – sonst wird das gebaute Frontend nicht ausgeliefert |
+   | `NODE_VERSION` | `22` | Empfohlen |
+   | `VITE_STUDIO_SERVER` | leer lassen | Nein – Same-Origin nutzen |
+   | `LOBBY_URL` | `https://<service-name>.onrender.com/lobby` | Optional |
+   | `TURSO_DATABASE_URL` | Turso-Datenbank-URL | Optional |
+   | `TURSO_AUTH_TOKEN` | Turso-Token | Optional |
+   | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` / `TWITCH_CHANNEL` / `TWITCH_STREAM_KEY` | Twitch-Werte | Optional |
+
+   `PORT` **nicht** manuell setzen – Render injiziert den Port automatisch.
+5. Instance Type wählen (Free/Starter) und auf **Create Web Service** klicken.
+6. Logs beobachten, bis `Your service is live` erscheint. Danach `/api/health` und `/play` im Browser testen.
+
+### 3. Optional: Turso-Datenbank für dauerhafte Daten
+
+Ohne Datenbank läuft alles In-Memory: Nach einem Neustart oder Spin-down sind Spieler, Matches und Szenen weg. Für dauerhafte Speicherung:
+
+1. Auf [turso.tech](https://turso.tech) anmelden, Datenbank anlegen und URL + Auth-Token kopieren.
+2. In Render unter **Environment** `TURSO_DATABASE_URL` und `TURSO_AUTH_TOKEN` setzen.
+3. Neu deployen. Der Server legt die Tabellen beim Start automatisch an.
+
+### 4. Optional: Docker lokal testen
+
+```bash
+docker build -t twitch-studio .
+docker run --rm -p 8787:8787 -e NODE_ENV=production twitch-studio
+```
+
+Danach `http://localhost:8787/api/health` und `http://localhost:8787/play` öffnen. Das Image kopiert `server.ts`, `db.ts`, `elo.ts`, `games.ts` sowie `src/engine` und `src/types.ts`, baut das Frontend und startet den Produktionsserver.
+
+### 5. Deployment prüfen
+
+- **Healthcheck:** `curl https://<service-name>.onrender.com/api/health`
+- **Spielekatalog:** `curl https://<service-name>.onrender.com/api/games | head`
+- **Lokal gegen Bot spielen:** `/play` öffnen, Spiel wählen, Zug machen; Bot antwortet nach kurzer Verzögerung.
+- **Online-Duell:** In zwei Browser-Tabs (oder Geräten) Spieler in `/lobby` anlegen, Herausforderung annehmen, in der Lobby bei einem aktiven Match auf **Spielen** klicken und abwechselnd Züge machen.
+- **Automatische Tests:** `npm run typecheck && npm run lint && npm test && npm run build`
+
+### Troubleshooting für Render
+
+| Problem | Ursache / Lösung |
+| --- | --- |
+| Build schlägt fehl mit „vite: not found“ oder Rollup/Rolldown-Fehler | Sicherstellen, dass Build Command `npm install && npm run build` ist und `package-lock.json` gepusht wurde. Auf Render (Linux) kein Termux-Workaround nötig. |
+| Build schlägt fehl mit „Cannot find module …/src/engine“ | Branch ist nicht aktuell oder Dateien unter `src/engine/` fehlen im Git-Repo. `git status` prüfen und committen/pushen. |
+| `/play` oder `/lobby` liefert 404, aber `/api/health` funktioniert | `NODE_ENV=production` fehlt. In Render unter Environment ergänzen und neu deployen. |
+| Healthcheck schlägt fehl / Service startet nicht | Render-Logs öffnen. Meist fehlt `PORT` (nicht setzen, Render liefert ihn) oder `npm start` wurde überschrieben. Start Command muss `npm start` sein. |
+| Frontend lädt, aber API/Socket-Verbindung schlägt fehl | `VITE_STUDIO_SERVER` muss leer sein, damit das Frontend Same-Origin nutzt. Falls gesetzt: löschen und **neu deployen** (Vite backt die Variable beim Build ein). |
+| Healthcheck wird grün, aber WebSocket verbindet nicht | Prüfen, ob wirklich der Render-Service selbst aufgerufen wird (nicht localhost). Render unterstützt WebSockets auf Web Services automatisch; `CORS_ORIGIN` leer lassen oder auf die Render-URL setzen. |
+| Daten sind nach Deploy/Neustart weg | Ohne `TURSO_DATABASE_URL` ist der Speicher flüchtig. Turso konfigurieren (siehe oben). Render-Free-Instanzen schlafen bei Inaktivität ein. |
+| Twitch-Login schlägt fehl | Callback-URL in der Twitch-App auf `https://<service-name>.onrender.com/twitch/callback` setzen und `TWITCH_*`-Variablen in Render eintragen. |
+| Deploy hängt oder ist sehr langsam | Erster Build dauert wegen `npm install` und Vite-Build etwas. Logs auf Speicher-/Netzwerkfehler prüfen und ggf. einmal **Manual Deploy → Clear build cache & deploy** ausführen. |
+| Lokal unter Termux: Vite startet nicht | Workaround aus dem Abschnitt „Hinweis für Termux/Android“ ausführen (`@rolldown/binding-wasm32-wasi@1.4.0` nachinstallieren). |
+
+## Produktionsgrenzen
+
+- Videoveröffentlichung zu Twitch benötigt eine serverseitige RTMP/WebRTC/FFmpeg-Media-Pipeline; ein Browser allein kann keinen Stream sicher publizieren.
+- Twitch OAuth tauscht den Authorization Code serverseitig; Refresh-Token-Rotation, EventSub/IRC-Chatbot und Stream-Titel/Kategorie-API sind noch nicht implementiert.
+- Alle 50 Katalogspiele sind als echte, spielbare Engines umgesetzt; einige komplexe Brettspiele sind bewusst kompakte Varianten (z. B. Schach Blitz ohne Rochade/En Passant, Backgammon-Race, Go 9x9 mit Zuglimit).
+- Replays werden als Spielstand plus Aktionsliste gespeichert und angezeigt; ein animierter Schritt-für-Schritt-Replay-Player ist noch nicht umgesetzt.
+- Musik wird serverseitig als YouTube-URL validiert und in der Queue verwaltet; die eigentliche Wiedergabe öffnet YouTube und muss mit den jeweiligen Rechten und Plattformregeln konform sein.
+- Ein getrennter Preview/Program-Studio-Modus und Rich-Text-Formatierung sind noch nicht umgesetzt.
+
+## Tests & CI
+
+`npm test` führt Unit-Tests für Elo-Berechnung und Spiele-Katalog, einen Engine-Test (alle 50 Spiele werden deterministisch per Bot bis zum Ende gespielt) sowie Integrationstests gegen einen echten Serverprozess (REST, Match-Actions inklusive Validierung/Elo/Replay, Challenges, Musik, Szenen, Socket.IO/Chat) aus. `.github/workflows/ci.yml` führt Typecheck, Lint, Tests und Build auf Ubuntu mit Node 22 aus.
