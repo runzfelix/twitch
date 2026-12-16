@@ -11,7 +11,9 @@ ENV NODE_ENV=production PORT=8787
 # Runtime tools for the always-on Twitch RTMP stream:
 # Xvfb + Chromium render /live, FFmpeg captures it and publishes to Twitch.
 # Fonts (incl. Noto Color Emoji) keep game symbols readable in the stream.
-RUN apk add --no-cache ffmpeg chromium xvfb font-noto-emoji \
+# Font packages are optional so a missing package can never break the deploy.
+RUN apk add --no-cache ffmpeg chromium xvfb \
+  && (apk add --no-cache font-noto-emoji || true) \
   && (apk add --no-cache font-dejavu || apk add --no-cache font-liberation || true)
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
