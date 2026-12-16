@@ -60,6 +60,7 @@ before(async () => {
     TWITCH_CLIENT_ID: '',
     TWITCH_CLIENT_SECRET: '',
     PUBLIC_URL: '',
+    LOBBY_URL: base,
     ADMIN_TOKEN: 'test-admin-token',
   }
   delete env.TURSO_DATABASE_URL
@@ -110,6 +111,7 @@ test('always-on arena advances on the server with zero connected clients', async
   const state = await api('/api/state')
   assert.equal(state.status, 200)
   assert.equal(state.body.arena.gameCount, 50)
+  assert.equal(state.body.lobbyLink, `${base}/lobby`)
   assert.equal(state.body.arena.leaderboard.length, 6)
   assert.ok(state.body.arena.gameState)
   assert.ok(state.body.arena.view)

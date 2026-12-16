@@ -45,11 +45,22 @@ function loadEnvFile() {
 loadEnvFile()
 
 const port = Number(process.env.PORT || 8787)
+function normalizePublicBase(value: string) {
+  const trimmed = value.trim().replace(/\/+$/, '')
+  try {
+    const parsed = new URL(trimmed)
+    const pathname = parsed.pathname.replace(/\/(?:live|arena|lobby|play)$/i, '').replace(/\/+$/, '')
+    return `${parsed.origin}${pathname === '/' ? '' : pathname}`
+  } catch {
+    return trimmed.replace(/\/(?:live|arena|lobby|play)$/i, '')
+  }
+}
+
 function resolvePublicUrl() {
   const explicit = process.env.PUBLIC_URL?.trim()
-  if (explicit) return explicit.replace(/\/+$/, '')
+  if (explicit) return normalizePublicBase(explicit)
   const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim()
-  if (renderUrl) return renderUrl.replace(/\/+$/, '')
+  if (renderUrl) return normalizePublicBase(renderUrl)
   if (process.env.LOBBY_URL) {
     try {
       return new URL(process.env.LOBBY_URL).origin
@@ -59,7 +70,21 @@ function resolvePublicUrl() {
   }
   return `http://127.0.0.1:${port}`
 }
+function resolveLobbyLink(publicUrl: string) {
+  const explicit = process.env.LOBBY_URL?.trim()
+  if (!explicit) {
+    return process.env.NODE_ENV === 'production' ? `${publicUrl}/lobby` : ''
+  }
+  try {
+    const parsed = new URL(explicit, `${publicUrl}/`)
+    if (!parsed.pathname || parsed.pathname === '/') parsed.pathname = '/lobby'
+    return parsed.toString().replace(/\/+$/, '')
+  } catch {
+    return explicit
+  }
+}
 const publicUrl = resolvePublicUrl()
+const lobbyLink = resolveLobbyLink(publicUrl)
 
 function numberEnv(key: string, fallback: number) {
   const raw = process.env[key]
@@ -147,7 +172,7 @@ const state = {
   musicQueue: [] as Song[],
   scenes: [] as PersistedScene[],
   challenges: [] as Challenge[],
-  lobbyLink: process.env.LOBBY_URL ?? '',
+  lobbyLink,
 }
 
 let chatBot: TwitchChatBot | undefined
@@ -311,7 +336,7 @@ streamer = new TwitchStreamer({
   width: numberEnv('STREAM_WIDTH', 1280),
   height: numberEnv('STREAM_HEIGHT', 720),
   fps: numberEnv('STREAM_FPS', 30),
-  bitrate: process.env.STREAM_BITRATE || '2500k',
+  bitrate: process.env.STREAM_BITRATE || '3500k',
   preset: process.env.STREAM_PRESET || 'veryfast',
   display: process.env.STREAM_DISPLAY || ':99',
   rtmpUrl: process.env.TWITCH_RTMP_URL || undefined,
@@ -1086,11 +1111,13 @@ httpServer.listen(port, '0.0.0.0', () => {
     `Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage, arena ${arena.isRunning() ? 'live' : 'disabled'})`,
   )
   if (streamer?.configured) {
-    if (process.env.AUTO_STREAM !== 'false') {
+    if (process.env.AUTO_STREAM === 'true') {
       const streamStatus = streamer.start()
       console.log(`[stream] Autostart: ${streamStatus.state}`)
     } else {
-      console.log('[stream] Stream-Key gesetzt, Autostart deaktiviert (AUTO_STREAM=false)')
+      console.log(
+        '[stream] Stream-Key gesetzt, Autostart aus (manuell im Studio starten oder AUTO_STREAM=true setzen)',
+      )
     }
   }
 })

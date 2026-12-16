@@ -18,12 +18,18 @@ const CATEGORY_LABELS: Record<GameCategory, string> = {
 function ArenaBoard({ snapshot }: { snapshot: ArenaSnapshot }) {
   const view = snapshot.view
   const columns = view.columns ?? 4
+  const rows = view.cells?.length ? Math.max(1, Math.ceil(view.cells.length / columns)) : 3
+  const boardStyle = {
+    gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))`,
+    aspectRatio: `${columns} / ${rows}`,
+    '--arena-ratio': String((columns / rows) * 0.97),
+  } as CSSProperties
   return (
     <div className="arena-board-wrap">
       {view.kind === 'grid' && view.cells && (
         <div
           className={`arena-grid ${view.aspect === 'wide' ? 'is-wide' : ''}`}
-          style={{ gridTemplateColumns: `repeat(${columns}, minmax(0, 1fr))` }}
+          style={boardStyle}
         >
           {view.cells.map((cell) => {
             const label = cell.hidden ? '?' : cell.label ?? ''

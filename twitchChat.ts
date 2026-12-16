@@ -121,8 +121,7 @@ export function buildRoundAnnouncement(input: {
   publicUrl: string
 }): string {
   const base = input.publicUrl.trim().replace(/\/+$/, '')
-  const url = `${base}/live`
-  return `🎮 Runde ${input.round} · Spiel ${input.gameIndex + 1}/${input.gameCount}: ${input.gameName} ist live! 👉 ${url}`
+  return `🎮 Runde ${input.round} · Spiel ${input.gameIndex + 1}/${input.gameCount}: ${input.gameName} ist live! 👉 Arena: ${base}/live · Mitspielen: ${base}/lobby`
 }
 
 /**

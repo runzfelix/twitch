@@ -17,7 +17,7 @@
   --radius: 12px;
   --radius-sm: 8px;
   --shadow: 0 18px 45px rgba(0, 0, 0, 0.45);
-  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  font-family: Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Noto Color Emoji', 'Apple Color Emoji', 'Segoe UI Emoji', sans-serif;
 }
 
 * {
@@ -2389,6 +2389,7 @@ select:focus {
   align-items: center;
   justify-content: center;
   overflow: hidden;
+  container-type: size;
 }
 
 .arena-board-wrap {
@@ -2406,13 +2407,15 @@ select:focus {
 .arena-grid {
   display: grid;
   gap: clamp(3px, 0.5vw, 8px);
-  width: min(100%, 62vh, 720px);
+  width: min(100%, 58vh, 760px);
+  width: min(100cqw, calc(100cqh * var(--arena-ratio, 1)), 760px);
   max-height: 100%;
   margin: 0 auto;
 }
 
 .arena-grid.is-wide {
-  width: min(100%, 76vh, 840px);
+  width: min(100%, 68vh, 860px);
+  width: min(100cqw, calc(100cqh * var(--arena-ratio, 1)), 860px);
 }
 
 .arena-cell {
