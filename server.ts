@@ -11,8 +11,12 @@ import { createDatabase, initializeDatabase } from './db.js'
 import type { PersistedScene, SceneElement } from './db.js'
 import { eloUpdate } from './elo.js'
 import { GAMES, findGame } from './games.js'
+import { createArenaDirector } from './arena.ts'
+import { TwitchStreamer } from './streamer.ts'
+import { TwitchChatBot, buildRoundAnnouncement } from './twitchChat.ts'
 import { getEngine } from './src/engine/index.ts'
 import type { GameAction, GameStateBase } from './src/engine/types.ts'
+import type { ArenaSnapshot } from './src/types.ts'
 
 function loadEnvFile() {
   const envPath = path.join(process.cwd(), '.env')
@@ -40,10 +44,36 @@ function loadEnvFile() {
 
 loadEnvFile()
 
+const port = Number(process.env.PORT || 8787)
+function resolvePublicUrl() {
+  const explicit = process.env.PUBLIC_URL?.trim()
+  if (explicit) return explicit.replace(/\/+$/, '')
+  const renderUrl = process.env.RENDER_EXTERNAL_URL?.trim()
+  if (renderUrl) return renderUrl.replace(/\/+$/, '')
+  if (process.env.LOBBY_URL) {
+    try {
+      return new URL(process.env.LOBBY_URL).origin
+    } catch {
+      // ignore invalid lobby URL
+    }
+  }
+  return `http://127.0.0.1:${port}`
+}
+const publicUrl = resolvePublicUrl()
+
+function numberEnv(key: string, fallback: number) {
+  const raw = process.env[key]
+  if (raw === undefined || raw.trim() === '') return fallback
+  const value = Number(raw)
+  return Number.isFinite(value) ? value : fallback
+}
+
 const app = express()
 const httpServer = createServer(app)
 const io = new Server(httpServer, {
   cors: { origin: process.env.CORS_ORIGIN ?? true },
+  pingInterval: 25_000,
+  pingTimeout: 30_000,
 })
 
 const db = await createDatabase()
@@ -60,6 +90,9 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
 const MAX_BODY_SIZE = '256kb'
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX ?? 600)
+const MAX_FINISHED_MATCHES = Math.max(10, Number(process.env.MAX_FINISHED_MATCHES ?? 250))
+const MAX_MUSIC_QUEUE = Math.max(10, Number(process.env.MAX_MUSIC_QUEUE ?? 200))
+const MAX_CHALLENGES = Math.max(20, Number(process.env.MAX_CHALLENGES ?? 300))
 
 type MatchFormat = 'BO3' | 'BO5' | 'BO7' | 'FIRST_TO_20'
 type PlayerStatus = 'ready' | 'playing' | 'inactive'
@@ -116,6 +149,174 @@ const state = {
   challenges: [] as Challenge[],
   lobbyLink: process.env.LOBBY_URL ?? '',
 }
+
+let chatBot: TwitchChatBot | undefined
+let streamer: TwitchStreamer | undefined
+let lastAnnouncedRound = 0
+
+function getArenaMusicInfo() {
+  return {
+    playing: state.musicQueue.find((song) => song.status === 'playing') ?? null,
+    upcoming: state.musicQueue.filter((song) => song.status !== 'playing').slice(0, 5),
+  }
+}
+
+function withArenaMusic(snapshot: ArenaSnapshot): ArenaSnapshot {
+  return { ...snapshot, music: getArenaMusicInfo() }
+}
+
+function announceRound(snapshot: ArenaSnapshot, force = false) {
+  if (!force && snapshot.round === lastAnnouncedRound) return
+  lastAnnouncedRound = snapshot.round
+  chatBot?.sendMessage(
+    buildRoundAnnouncement({
+      round: snapshot.round,
+      gameName: snapshot.gameName,
+      gameIndex: snapshot.gameIndex,
+      gameCount: snapshot.gameCount,
+      publicUrl,
+    }),
+    { dropIfOffline: true },
+  )
+}
+
+const arenaStepMs = Number(process.env.ARENA_STEP_MS ?? 1100)
+const arena = createArenaDirector({
+  stepMs: Number.isFinite(arenaStepMs) ? arenaStepMs : 1100,
+  enabled: process.env.ARENA_ENABLED !== 'false',
+  onUpdate: (snapshot) => {
+    io.emit('arena:update', withArenaMusic(snapshot))
+    announceRound(snapshot)
+  },
+})
+
+function getPublicState() {
+  return { ...state, arena: withArenaMusic(arena.getSnapshot()) }
+}
+
+function pruneFinishedMatches() {
+  const finished = state.matches.filter((match) => match.status === 'finished')
+  if (finished.length <= MAX_FINISHED_MATCHES) return
+  const removeIds = new Set(
+    [...finished]
+      .sort((a, b) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt))
+      .slice(0, finished.length - MAX_FINISHED_MATCHES)
+      .map((match) => match.id),
+  )
+  state.matches = state.matches.filter((match) => !removeIds.has(match.id))
+}
+
+function pruneMusicQueue() {
+  if (state.musicQueue.length <= MAX_MUSIC_QUEUE) return
+  const active = state.musicQueue.find((song) => song.status === 'playing')
+  const queued = state.musicQueue.filter((song) => song.status !== 'playing')
+  const kept = new Set(queued.slice(-(MAX_MUSIC_QUEUE - (active ? 1 : 0))).map((song) => song.id))
+  state.musicQueue = state.musicQueue.filter(
+    (song) => song.status === 'playing' || kept.has(song.id),
+  )
+}
+
+function pruneChallenges() {
+  if (state.challenges.length <= MAX_CHALLENGES) return
+  const pending = state.challenges.filter((challenge) => challenge.status === 'pending')
+  const resolvedLimit = Math.max(0, MAX_CHALLENGES - pending.length)
+  const resolved = state.challenges
+    .filter((challenge) => challenge.status !== 'pending')
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, resolvedLimit)
+  const keep = new Set([...pending, ...resolved].map((challenge) => challenge.id))
+  state.challenges = state.challenges.filter((challenge) => keep.has(challenge.id))
+}
+
+type AddSongResult =
+  | { ok: true; song: Song; started: boolean; error?: undefined }
+  | { ok: false; error: string; song?: undefined; started?: undefined }
+
+async function addSongRequest(input: {
+  url: string
+  title?: string
+  requestedBy: string
+  autoPlay?: boolean
+}): Promise<AddSongResult> {
+  let url: URL
+  try {
+    url = new URL(input.url)
+  } catch {
+    return { ok: false, error: 'youtube_url_required' }
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') {
+    return { ok: false, error: 'youtube_url_required' }
+  }
+  if (!ALLOWED_YOUTUBE_HOSTS.has(url.hostname)) {
+    return { ok: false, error: 'youtube_url_required' }
+  }
+  const hasPlaying = state.musicQueue.some((entry) => entry.status === 'playing')
+  const started = Boolean(input.autoPlay && !hasPlaying)
+  const song: Song = {
+    id: randomUUID(),
+    title: input.title?.trim() || 'YouTube Request',
+    url: input.url,
+    requestedBy: input.requestedBy.slice(0, 40),
+    status: started ? 'playing' : 'queued',
+  }
+  state.musicQueue.push(song)
+  pruneMusicQueue()
+  await runDb(
+    'INSERT INTO music_queue(id,title,url,requested_by,status,created_at) VALUES(?,?,?,?,?,?)',
+    [song.id, song.title, song.url, song.requestedBy, song.status, new Date().toISOString()],
+  )
+  io.emit('music:queue', state.musicQueue)
+  return { ok: true, song, started }
+}
+
+chatBot = new TwitchChatBot({
+  channel: process.env.TWITCH_CHANNEL,
+  username: process.env.TWITCH_BOT_USERNAME || process.env.TWITCH_CHANNEL,
+  token:
+    process.env.TWITCH_BOT_OAUTH_TOKEN ||
+    process.env.TWITCH_BOT_TOKEN ||
+    process.env.TWITCH_ACCESS_TOKEN,
+  publicUrl,
+  onSongRequest: async ({ url, requestedBy }) => {
+    const result = await addSongRequest({ url, requestedBy, autoPlay: true })
+    if ('error' in result) {
+      return {
+        ok: false,
+        message:
+          result.error === 'youtube_url_required'
+            ? 'Nur YouTube-Links sind erlaubt.'
+            : 'Songwunsch konnte nicht verarbeitet werden.',
+      }
+    }
+    return {
+      ok: true,
+      message: result.started
+        ? `Läuft jetzt: ${result.song.title} (für ${requestedBy})`
+        : `In der Queue: ${result.song.title} (für ${requestedBy})`,
+    }
+  },
+  getQueueSummary: () => ({
+    playing: state.musicQueue.find((song) => song.status === 'playing') ?? null,
+    upcoming: state.musicQueue.filter((song) => song.status !== 'playing'),
+  }),
+  onReady: () => {
+    announceRound(arena.getSnapshot(), true)
+  },
+  onStatusChange: (status) => io.emit('chat:status', status),
+})
+
+streamer = new TwitchStreamer({
+  streamKey: process.env.TWITCH_STREAM_KEY,
+  pageUrl: process.env.STREAM_PAGE_URL || `http://127.0.0.1:${port}/live?stream=1`,
+  width: numberEnv('STREAM_WIDTH', 1280),
+  height: numberEnv('STREAM_HEIGHT', 720),
+  fps: numberEnv('STREAM_FPS', 30),
+  bitrate: process.env.STREAM_BITRATE || '2500k',
+  preset: process.env.STREAM_PRESET || 'veryfast',
+  display: process.env.STREAM_DISPLAY || ':99',
+  rtmpUrl: process.env.TWITCH_RTMP_URL || undefined,
+  onStatusChange: (status) => io.emit('stream:status', status),
+})
 
 // Zod schemas for all inputs
 const sceneElementSchema = z.object({
@@ -277,6 +478,7 @@ async function finalizeMatch(match: Match, winnerId: string | undefined, replay?
   io.emit('match:finished', match)
   io.emit('match:update', match)
   io.emit('players:update', state.players)
+  pruneFinishedMatches()
 }
 
 async function loadStateFromDatabase() {
@@ -392,17 +594,66 @@ const cleanupTimer = setInterval(() => {
 cleanupTimer.unref()
 
 // Health and catalog endpoints
-app.get('/api/health', (_req, res) =>
+app.get('/api/health', (_req, res) => {
+  const arenaSnapshot = arena.getSnapshot()
+  const streamStatus = streamer?.getStatus()
+  const chatStatus = chatBot?.getStatus()
   res.json({
     ok: true,
     service: 'twitch-studio',
     database: db ? 'turso' : 'memory',
     uptime: Math.round(process.uptime()),
     timestamp: Date.now(),
-  }),
-)
+    arena: {
+      enabled: arenaSnapshot.enabled,
+      running: arenaSnapshot.running,
+      gameId: arenaSnapshot.gameId,
+      round: arenaSnapshot.round,
+      totalMatches: arenaSnapshot.totalMatches,
+      errors: arenaSnapshot.errors,
+    },
+    stream: streamStatus
+      ? { configured: streamStatus.configured, live: streamStatus.live, state: streamStatus.state }
+      : null,
+    chat: chatStatus
+      ? { configured: chatStatus.configured, connected: chatStatus.joined, channel: chatStatus.channel }
+      : null,
+  })
+})
 
-app.get('/api/state', (_req, res) => res.json(state))
+app.get('/api/state', (_req, res) => res.json(getPublicState()))
+
+app.get('/api/arena', (_req, res) => res.json(withArenaMusic(arena.getSnapshot())))
+
+function isAdminRequest(req: Request) {
+  const expected = process.env.ADMIN_TOKEN
+  if (!expected) return true
+  const headerToken = req.get('x-admin-token')
+  const bearer = req.get('authorization')?.replace(/^Bearer\s+/i, '')
+  return headerToken === expected || bearer === expected
+}
+
+app.get('/api/stream/status', (_req, res) => {
+  if (!streamer) return res.status(503).json({ error: 'streaming_unavailable' })
+  res.json(streamer.getStatus())
+})
+
+app.post('/api/stream/start', (req, res) => {
+  if (!isAdminRequest(req)) return res.status(403).json({ error: 'forbidden' })
+  if (!streamer) return res.status(503).json({ error: 'streaming_unavailable' })
+  res.json(streamer.start())
+})
+
+app.post('/api/stream/stop', async (req, res) => {
+  if (!isAdminRequest(req)) return res.status(403).json({ error: 'forbidden' })
+  if (!streamer) return res.status(503).json({ error: 'streaming_unavailable' })
+  res.json(await streamer.stop())
+})
+
+app.get('/api/chat/status', (_req, res) => {
+  if (!chatBot) return res.status(503).json({ error: 'chat_unavailable' })
+  res.json(chatBot.getStatus())
+})
 
 app.get('/api/games', (_req, res) =>
   res.json({ count: GAMES.length, categories: ['board', 'action', 'memory', 'reflex', 'strategy'], games: GAMES }),
@@ -563,6 +814,7 @@ app.post('/api/challenges', (req, res) => {
     createdAt: Date.now(),
   }
   state.challenges.push(challenge)
+  pruneChallenges()
   io.emit('challenges:update', state.challenges)
   res.status(201).json(challenge)
 })
@@ -618,28 +870,13 @@ app.post('/api/challenges/:id/respond', async (req, res) => {
 app.post('/api/music', async (req, res) => {
   const parsed = musicSchema.safeParse(req.body)
   if (!parsed.success) return res.status(400).json({ error: 'invalid_song', issues: parsed.error.issues })
-  let url: URL
-  try {
-    url = new URL(parsed.data.url)
-  } catch {
-    return res.status(400).json({ error: 'invalid_song' })
-  }
-  if (url.protocol !== 'https:' && url.protocol !== 'http:') return res.status(400).json({ error: 'youtube_url_required' })
-  if (!ALLOWED_YOUTUBE_HOSTS.has(url.hostname)) return res.status(400).json({ error: 'youtube_url_required' })
-  const song: Song = {
-    id: randomUUID(),
-    title: parsed.data.title?.trim() || 'YouTube Request',
+  const result = await addSongRequest({
+    title: parsed.data.title,
     url: parsed.data.url,
     requestedBy: parsed.data.requestedBy,
-    status: 'queued',
-  }
-  state.musicQueue.push(song)
-  await runDb(
-    'INSERT INTO music_queue(id,title,url,requested_by,status,created_at) VALUES(?,?,?,?,?,?)',
-    [song.id, song.title, song.url, song.requestedBy, song.status, new Date().toISOString()],
-  )
-  io.emit('music:queue', state.musicQueue)
-  res.status(201).json(song)
+  })
+  if ('error' in result) return res.status(400).json({ error: result.error })
+  res.status(201).json(result.song)
 })
 
 app.post('/api/music/:id/play', async (req, res) => {
@@ -708,9 +945,15 @@ app.delete('/api/scenes/:id', async (req, res) => {
 // Twitch integration
 app.get('/api/twitch/status', (_req, res) =>
   res.json({
-    authenticated: Boolean(process.env.TWITCH_ACCESS_TOKEN),
+    authenticated: Boolean(
+      process.env.TWITCH_ACCESS_TOKEN ||
+        process.env.TWITCH_BOT_OAUTH_TOKEN ||
+        process.env.TWITCH_BOT_TOKEN,
+    ),
     configured: Boolean(process.env.TWITCH_CLIENT_ID && process.env.TWITCH_CLIENT_SECRET),
     channel: process.env.TWITCH_CHANNEL ? '[configured]' : null,
+    chat: chatBot?.getStatus(),
+    stream: streamer?.getStatus(),
   }),
 )
 
@@ -752,6 +995,11 @@ app.post('/api/twitch/callback', async (req, res) => {
     if (!response.ok) return res.status(response.status).json({ error: 'twitch_token_exchange_failed' })
     const payload = (await response.json()) as { access_token: string }
     process.env.TWITCH_ACCESS_TOKEN = payload.access_token
+    chatBot?.setCredentials({
+      token: payload.access_token,
+      username: process.env.TWITCH_BOT_USERNAME || process.env.TWITCH_CHANNEL,
+      channel: process.env.TWITCH_CHANNEL,
+    })
     res.json({ authenticated: true })
   } catch {
     res.status(502).json({ error: 'twitch_unreachable' })
@@ -760,8 +1008,9 @@ app.post('/api/twitch/callback', async (req, res) => {
 
 // Real-time Socket.IO events
 io.on('connection', (socket) => {
-  socket.emit('studio:state', state)
+  socket.emit('studio:state', getPublicState())
   socket.emit('challenges:update', state.challenges)
+  socket.emit('arena:update', withArenaMusic(arena.getSnapshot()))
 
   socket.on('heartbeat', (payload: unknown) => {
     const parsed = heartbeatSchema.safeParse(payload)
@@ -814,7 +1063,6 @@ app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
   res.status(500).json({ error: 'internal_error' })
 })
 
-const port = Number(process.env.PORT || 8787)
 if (process.env.NODE_ENV === 'production') {
   const buildPath = path.join(process.cwd(), 'dist')
   if (existsSync(buildPath)) {
@@ -826,8 +1074,32 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+httpServer.keepAliveTimeout = 65_000
+httpServer.headersTimeout = 66_000
+httpServer.on('clientError', (_error, socket) => {
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
+})
+arena.start()
+chatBot?.start()
 httpServer.listen(port, '0.0.0.0', () => {
-  console.log(`Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage)`)
+  console.log(
+    `Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage, arena ${arena.isRunning() ? 'live' : 'disabled'})`,
+  )
+  if (streamer?.configured) {
+    if (process.env.AUTO_STREAM !== 'false') {
+      const streamStatus = streamer.start()
+      console.log(`[stream] Autostart: ${streamStatus.state}`)
+    } else {
+      console.log('[stream] Stream-Key gesetzt, Autostart deaktiviert (AUTO_STREAM=false)')
+    }
+  }
+})
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection:', reason instanceof Error ? reason.message : reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('[server] uncaught exception:', error)
 })
 
 let shuttingDown = false
@@ -835,12 +1107,21 @@ function shutdown(signal: string) {
   if (shuttingDown) return
   shuttingDown = true
   console.log(`[server] ${signal} received, shutting down...`)
+  arena.stop()
+  chatBot?.stop()
   clearInterval(inactivityTimer)
   clearInterval(cleanupTimer)
   io.close()
-  httpServer.close(() => process.exit(0))
-  const forceExit = setTimeout(() => process.exit(0), 5000)
+  const forceExit = setTimeout(() => process.exit(0), 8000)
   forceExit.unref()
+  void (async () => {
+    try {
+      await streamer?.stop()
+    } catch (error) {
+      console.error('[stream] shutdown failed:', error instanceof Error ? error.message : error)
+    }
+    httpServer.close(() => process.exit(0))
+  })()
 }
 process.on('SIGTERM', () => shutdown('SIGTERM'))
 process.on('SIGINT', () => shutdown('SIGINT'))

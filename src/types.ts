@@ -1,4 +1,4 @@
-import type { GameStateBase } from './engine/types.ts'
+import type { GameAction, GameStateBase, GameView } from './engine/types.ts'
 
 export type SceneElementType =
   | 'camera'
@@ -116,12 +116,120 @@ export interface StudioState {
   scenes: Scene[]
   challenges: Challenge[]
   lobbyLink: string
+  arena?: ArenaSnapshot
+}
+
+export interface ArenaPlayerInfo {
+  id: string
+  name: string
+}
+
+export interface ArenaLeaderboardEntry {
+  id: string
+  name: string
+  wins: number
+  draws: number
+  losses: number
+  games: number
+}
+
+export interface ArenaMatchSummary {
+  matchId: string
+  round: number
+  gameId: string
+  gameName: string
+  winnerId?: string
+  winnerName?: string
+  draw: boolean
+  resultText: string
+  finishedAt: number
+  turns: number
+}
+
+export interface ArenaSnapshot {
+  enabled: boolean
+  running: boolean
+  matchId: string
+  round: number
+  gameId: string
+  gameName: string
+  gameCategory: GameCategory
+  gameIndex: number
+  gameCount: number
+  playerIds: string[]
+  players: ArenaPlayerInfo[]
+  viewerId: string
+  gameState: GameStateBase
+  view: GameView
+  status: 'playing' | 'finished'
+  winnerId?: string
+  winnerName?: string
+  draw?: boolean
+  resultText: string
+  turn: number
+  actionCount: number
+  lastAction?: { playerId: string; action: GameAction; at: number }
+  startedAt: number
+  finishedAt?: number
+  lastMoveAt: number
+  stepMs: number
+  totalMatches: number
+  totalTurns: number
+  errors: number
+  lastError?: string
+  leaderboard: ArenaLeaderboardEntry[]
+  history: ArenaMatchSummary[]
+  upcoming: Array<{ gameId: string; gameName: string }>
+  music?: ArenaMusicInfo
+}
+
+export interface ArenaMusicInfo {
+  playing: Song | null
+  upcoming: Song[]
+}
+
+export type StreamState =
+  | 'not_configured'
+  | 'unavailable'
+  | 'stopped'
+  | 'starting'
+  | 'live'
+  | 'reconnecting'
+
+export interface StreamStatus {
+  configured: boolean
+  available: boolean
+  live: boolean
+  state: StreamState
+  autostart: boolean
+  startedAt?: number
+  uptimeSeconds?: number
+  restarts: number
+  lastError?: string
+  resolution: string
+  fps: number
+  bitrate: string
+  pageUrl?: string
+  missing: string[]
+}
+
+export interface TwitchChatStatus {
+  configured: boolean
+  connected: boolean
+  joined: boolean
+  channel: string | null
+  username: string | null
+  messagesSent: number
+  commandsHandled: number
+  lastError?: string
 }
 
 export interface TwitchStatus {
   authenticated: boolean
   configured: boolean
   channel: string | null
+  chat?: TwitchChatStatus
+  stream?: StreamStatus
 }
 
 export interface PlayerProfile {

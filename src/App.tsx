@@ -4,6 +4,7 @@ import { useStudio } from './hooks/useStudio'
 import { StudioPage } from './pages/StudioPage'
 import { LobbyPage } from './pages/LobbyPage'
 import { PlayPage } from './pages/PlayPage'
+import { LivePage } from './pages/LivePage'
 import { TwitchCallbackPage } from './pages/TwitchCallbackPage'
 
 function usePath() {
@@ -22,9 +23,14 @@ function usePath() {
   return { path, navigate }
 }
 
-export default function App() {
+function StudioApp({
+  path,
+  navigate,
+}: {
+  path: string
+  navigate: (to: string) => void
+}) {
   const studio = useStudio()
-  const { path, navigate } = usePath()
 
   const handleNav = (to: string) => (event: ReactMouseEvent<HTMLAnchorElement>) => {
     if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
@@ -61,6 +67,9 @@ export default function App() {
           <a href="/play" className={isPlay ? 'is-active' : ''} onClick={handleNav('/play')}>
             Spielen
           </a>
+          <a href="/live" target="_blank" rel="noreferrer">
+            Live-Bühne ↗
+          </a>
         </nav>
         <div className="topbar-status" title="Socket.IO Verbindung">
           <span className={`connection-dot ${studio.connected ? 'online' : ''}`} />
@@ -86,4 +95,12 @@ export default function App() {
       </footer>
     </div>
   )
+}
+
+export default function App() {
+  const { path, navigate } = usePath()
+  if (path === '/live' || path === '/arena' || path.startsWith('/live/')) {
+    return <LivePage />
+  }
+  return <StudioApp path={path} navigate={navigate} />
 }

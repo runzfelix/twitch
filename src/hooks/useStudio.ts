@@ -47,10 +47,20 @@ export function useStudio() {
   }, [applyState])
 
   useEffect(() => {
-    const socket = io(SOCKET_URL, { transports: ['websocket', 'polling'] })
+    const socket = io(SOCKET_URL, {
+      transports: ['websocket', 'polling'],
+      reconnection: true,
+      reconnectionAttempts: Infinity,
+      reconnectionDelay: 500,
+      reconnectionDelayMax: 5000,
+      randomizationFactor: 0.3,
+    })
     socketRef.current = socket
 
-    socket.on('connect', () => setConnected(true))
+    socket.on('connect', () => {
+      setConnected(true)
+      void refresh()
+    })
     socket.on('disconnect', () => setConnected(false))
     socket.on('studio:state', (state: StudioState) => {
       applyState(state)

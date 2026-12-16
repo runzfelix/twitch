@@ -1,4 +1,5 @@
 import type {
+  ArenaSnapshot,
   Challenge,
   Game,
   GameCategory,
@@ -8,6 +9,7 @@ import type {
   PlayerProfile,
   Scene,
   Song,
+  StreamStatus,
   StudioState,
   TwitchStatus,
 } from '../types'
@@ -42,6 +44,9 @@ const ERROR_LABELS: Record<string, string> = {
   invalid_redirect_uri: 'Die Redirect-URI ist ungültig.',
   twitch_token_exchange_failed: 'Der Twitch-Token-Austausch ist fehlgeschlagen.',
   twitch_unreachable: 'Twitch ist aktuell nicht erreichbar.',
+  forbidden: 'Admin-Token fehlt oder ist falsch.',
+  streaming_unavailable: 'Streaming ist auf dem Server nicht verfügbar.',
+  chat_unavailable: 'Twitch-Chat ist auf dem Server nicht verfügbar.',
   rate_limited: 'Zu viele Anfragen. Bitte warte kurz.',
   not_found: 'Ressource nicht gefunden.',
   internal_error: 'Interner Serverfehler.',
@@ -88,6 +93,7 @@ function post<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean; database: string }>('/api/health'),
   getState: () => request<StudioState>('/api/state'),
+  getArena: () => request<ArenaSnapshot>('/api/arena'),
   getGames: () =>
     request<{ count: number; categories: GameCategory[]; games: Game[] }>('/api/games'),
   getPlayer: (id: string) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`),
@@ -129,4 +135,18 @@ export const api = {
   twitchStatus: () => request<TwitchStatus>('/api/twitch/status'),
   twitchCallback: (code: string, redirectUri: string) =>
     post<{ authenticated: boolean }>('/api/twitch/callback', { code, redirectUri }),
+  streamStatus: () => request<StreamStatus>('/api/stream/status'),
+  streamStart: (adminToken?: string) =>
+    request<StreamStatus>('/api/stream/start', {
+      method: 'POST',
+      headers: adminToken ? { 'x-admin-token': adminToken } : undefined,
+      body: '{}',
+    }),
+  streamStop: (adminToken?: string) =>
+    request<StreamStatus>('/api/stream/stop', {
+      method: 'POST',
+      headers: adminToken ? { 'x-admin-token': adminToken } : undefined,
+      body: '{}',
+    }),
+  chatStatus: () => request<import('../types').TwitchChatStatus>('/api/chat/status'),
 }

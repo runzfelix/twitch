@@ -7,6 +7,7 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 ### Studio (`/`)
 - OBS-artiger Workspace mit Szenenliste, Quellenliste, 16:9-Bühne und Eigenschaften-Panel
 - Szenen-CRUD, Umbenennen, Sortieren, Duplizieren und Löschen
+- Standard-Szene „Live Arena (OBS)“ als 1280×720-Browserquelle auf `/live`; weitere Szenen für Kamera, Chat, Musik und Lobby
 - Quellen: Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik-Visualizer, Text, Video, Bild und Browser
 - Drag & Drop, Resize und Rotation per Maus oder Touch, Pfeiltasten-Nudging und Entf-Shortcut
 - Ebenen-Management (Vordergrund/Hintergrund), Sperren, Sichtbarkeit, Deckkraft und Rotation
@@ -32,12 +33,22 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 - Unterstützte Spiele: Tic Tac Toe, Vier Gewinnt, Schach Blitz, Dame, Reversi, Backgammon-Race, Mühle, Go 9x9, Checkers, Connect Five, Asteroids, Pong Duel, Snake, Breakout, Space Invaders, Flappy Dash, Brick Blaster, Racer 2D, Tank Arena, Laser Maze, Memory Match, Simon Says, Card Recall, Number Grid, Pattern Path, Emoji Pairs, Sequence Echo, Tile Flip, Word Memory, Color Count, Reaction Tap, Whack A Mole, Quick Draw, Target Rush, Color Reflex, Go No Go, Aim Trainer, Typing Sprint, Balance Beam, Catch The Light, Tower Defense, Schach Taktik, Colony Build, Island Control, Mine Sweeper, Sudoku Duell, Chess Puzzle, Resource Race, Dungeon Tactics und Fleet Command
 - Keine Chart-Libraries: Visualisierungen und Spielbretter nutzen SVG/CSS
 
+### Immer-live-Bühne (`/live`, auch `/arena`)
+- Server-autonome Arena: Bot-gegen-Bot-Matches laufen dauerhaft auf dem Server weiter, auch wenn kein Browser, Tab oder Socket verbunden ist
+- Automatischer Rundlauf durch alle 50 Spiele mit eigenem Erscheinungsbild pro Spiel: 50 eindeutige Farbpaletten, Szenennamen und animierte Hintergrundmuster (Grid, Ringe, Balken, Wellen, Sterne, Orbit, Diamanten, Dreiecke, Regen, Tunnel)
+- Großer Live-Visualizer als Fullscreen-Canvas, Spielbrett in Echtzeit, Arena-Legende, letzte Matches und Vorschau der nächsten Spiele
+- Reconnect-fähige Socket.IO-Verbindung inklusive HTTP-Fallback, damit die Szene nach Verbindungsabbrüchen automatisch weiterläuft
+- Direkt als OBS-Browserquelle nutzbar: `https://<dein-service>.onrender.com/live` (1280×720 oder 1920×1080, Browserquelle auf 100 %)
+
 ### Backend
 - REST-API mit Zod-Validierung für alle Eingaben
-- Socket.IO-Echtzeitereignisse für Spieler, Matches (`match:update`, `match:finished`), Herausforderungen, Musik, Szenen und Chat
+- Socket.IO-Echtzeitereignisse für Spieler, Matches (`match:update`, `match:finished`), Herausforderungen, Musik, Szenen, Chat und Arena (`arena:update`)
 - Rate-Limiting, Security-Header, CORS, begrenzte Body-Größe, JSON-404/Error-Handler und Graceful Shutdown
+- Speicherbegrenzung für Dauerbetrieb: alte abgeschlossene Matches, Musikwünsche und Herausforderungen werden automatisch aufgeräumt (konfigurierbar über `MAX_*`-Variablen)
 - Turso-Persistenz, sobald `TURSO_DATABASE_URL` gesetzt ist, inklusive Schema-Erstellung und Laden des Zustands beim Start; sonst In-Memory-Betrieb
-- Health-Endpunkt `/api/health`
+- Health-Endpunkt `/api/health` inklusive Arena-Status; separater Arena-Snapshot unter `/api/arena`
+- Twitch-Chat-Bot über TLS-IRC: verbindet sich automatisch neu, sendet Rundenankündigungen der Arena und beantwortet `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`
+- Server-seitiger Twitch-RTMP-Streamer: startet Xvfb + Chromium-Kiosk auf `/live` + FFmpeg und published dauerhaft an Twitch, inklusive Supervisor mit Auto-Restart und Status-Endpunkten
 
 ## Voraussetzungen
 
@@ -56,6 +67,7 @@ npm run dev:full
 - Studio: http://localhost:5173
 - Lobby: http://localhost:5173/lobby
 - Spielen: http://localhost:5173/play
+- Immer-live-Bühne: http://localhost:5173/live
 - API: http://localhost:8787/api/health
 
 Im Dev-Modus proxied Vite `/api` und `/socket.io` an das Backend. `.env` wird vom Server automatisch gelesen (nur Server-Secrets, niemals mit `VITE_` prefixen).
@@ -77,7 +89,8 @@ TypeScript ist aus demselben Grund auf `~5.9.3` gepinnt (die JS-Implementierung 
 npm run dev:full   # Vite + Express parallel
 npm run build      # Typecheck + Production-Build nach dist/
 npm start          # Express-Server (Production serviert dist/, wenn NODE_ENV=production)
-npm test           # Unit-, Engine- und API/Socket-Integrationstests
+npm test           # Unit-, Engine- und API/Socket-Integrationstests inkl. 12h-Simulation
+npm run soak       # Echtzeit-Soak-Test (Standard 60s), z. B. 12h: SOAK_MS=43200000 npm run soak
 npm run lint       # oxlint (0 Warnings)
 npm run typecheck  # tsc -b
 ```
@@ -93,7 +106,16 @@ Siehe `.env.example`:
 - `LOBBY_URL` (optional, Anzeige-Link in der UI, z. B. `https://<dein-service>.onrender.com/lobby`)
 - `RATE_LIMIT_MAX` (Standard `600` Requests/Minute/IP)
 - `PLAYER_INACTIVITY_MS` (Standard `300000`)
+- `ARENA_ENABLED` (Standard `true`; server-autonome Arena ein/aus)
+- `ARENA_STEP_MS` (Standard `1100` ms pro Bot-Aktion; für Tests heruntersetzbar, Minimum 25 ms)
+- `MAX_FINISHED_MATCHES`, `MAX_MUSIC_QUEUE`, `MAX_CHALLENGES` (Standard `250`, `200`, `300`; Speicherobergrenzen für Dauerbetrieb)
+- `PUBLIC_URL` (optional; öffentliche Basis-URL für Chat-Links/Stream-Seite, sonst `RENDER_EXTERNAL_URL` bzw. `LOBBY_URL`-Origin)
+- `ADMIN_TOKEN` (optional; schützt `POST /api/stream/start` und `POST /api/stream/stop` per `x-admin-token`-Header oder `Authorization: Bearer …`; ohne Token sind die Endpunkte offen)
 - `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_CHANNEL`, `TWITCH_STREAM_KEY`
+- `TWITCH_RTMP_URL` (Standard `rtmp://live.twitch.tv/app`)
+- `TWITCH_BOT_USERNAME`, `TWITCH_BOT_OAUTH_TOKEN` (Chat-Bot; Token auch als `TWITCH_BOT_TOKEN` oder `TWITCH_ACCESS_TOKEN`, Präfix `oauth:` optional)
+- `AUTO_STREAM` (Standard `true`; startet den RTMP-Stream automatisch, sobald `TWITCH_STREAM_KEY` und die Werkzeuge vorhanden sind), `STREAM_PAGE_URL`, `STREAM_WIDTH` (`1280`), `STREAM_HEIGHT` (`720`), `STREAM_FPS` (`30`), `STREAM_BITRATE` (`2500k`), `STREAM_PRESET` (`veryfast`), `STREAM_DISPLAY` (`:99`)
+- `FFMPEG_BIN`, `XVFB_BIN`, `CHROMIUM_BIN` (optional; überschreiben die automatische Tool-Suche im `PATH`)
 - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
 
 Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
@@ -102,8 +124,9 @@ Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
 
 | Methode | Pfad | Zweck |
 | --- | --- | --- |
-| GET | `/api/health` | Health-Check |
-| GET | `/api/state` | Kompletter Lobby-/Studio-Zustand inkl. Matches und Spielständen |
+| GET | `/api/health` | Health-Check inkl. Arena-Status/Uptime |
+| GET | `/api/state` | Kompletter Lobby-/Studio-Zustand inkl. Matches, Spielständen und Arena-Snapshot |
+| GET | `/api/arena` | Aktueller Snapshot der immer-laufenden Arena-Show |
 | GET | `/api/games`, `/api/games/:id` | 50-Spiele-Katalog |
 | POST | `/api/players`, GET `/api/players/:id` | Spieler beitreten, Profil + Historie |
 | POST | `/api/challenges`, `/api/challenges/:id/respond` | Herausforderung senden/beantworten |
@@ -112,8 +135,11 @@ Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
 | POST | `/api/matches/:id/result` | Manuelles Ergebnis melden (Fallback) + Elo |
 | GET/POST/DELETE | `/api/music`, `/api/music/:id`, `/api/music/:id/play` | Musik-Queue |
 | GET/POST/DELETE | `/api/scenes`, `/api/scenes/:id` | Szenen-Persistenz |
-| GET | `/api/twitch/status`, `/api/twitch/login` | Twitch-Status/OAuth-Start |
+| GET | `/api/twitch/status`, `/api/twitch/login` | Twitch-Status/OAuth-Start (inkl. Chat- und Stream-Status) |
 | POST | `/api/twitch/callback` | Twitch-Authorization-Code-Austausch |
+| GET | `/api/chat/status` | Status des Twitch-Chat-Bots (verbunden, gesendete Nachrichten, Befehle) |
+| GET | `/api/stream/status` | Status des RTMP-Streamers (live, Auflösung, Restarts, Fehler) |
+| POST | `/api/stream/start`, `/api/stream/stop` | Server-Stream starten/stoppen (optional `ADMIN_TOKEN`) |
 
 ## Persistenz
 
@@ -153,46 +179,64 @@ git push -u origin ki-bearbeitung
 1. Melde dich bei [render.com](https://render.com) an.
 2. Klicke oben rechts auf **New +** → **Blueprint**.
 3. Verbinde GitHub, falls noch nicht geschehen, und wähle das Repository `runzfelix/twitch` aus.
-4. Render liest `render.yaml` und zeigt den Service `twitch-studio` an. Klicke auf **Apply**.
-5. Render baut mit `npm install && npm run build` und startet mit `npm start`. Die Datei setzt bereits `NODE_ENV=production`, `NODE_VERSION=22` und den Healthcheck `/api/health`.
-6. Warte auf den Status **Live** (der erste Build dauert ca. 1–3 Minuten).
-7. Öffne die angezeigte URL `https://<service-name>.onrender.com`. Prüfe:
-   - `https://<service-name>.onrender.com/api/health` liefert eine JSON-Erfolgsmeldung.
-   - `https://<service-name>.onrender.com/play` zeigt die Spieleauswahl.
-   - `https://<service-name>.onrender.com/lobby` zeigt die Lobby.
+4. Render liest `render.yaml` und legt den **Docker**-Service `twitch-studio` an. Klicke auf **Apply**.
+5. Wähle den Instance-Typ **Standard** (2 GB RAM / 1 CPU). **Starter mit 512 MB ist für Chromium + Xvfb + FFmpeg + Node zu knapp** und kann beim Streamen abstürzen.
+6. Beim Anlegen fragt Render nach den Secrets (`TWITCH_STREAM_KEY`, `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME`, `TWITCH_BOT_OAUTH_TOKEN`, optional `ADMIN_TOKEN`). Diese können auch später im Dashboard unter **Environment** eingetragen werden.
+7. Render baut das mitgelieferte `Dockerfile` (Node-Build + Laufzeit mit `ffmpeg`, `chromium`, `xvfb` und Fonts) und startet den Server mit `npm start`. Warte, bis der Status **Live** ist (erster Build ca. 3–8 Minuten wegen der Alpine-Pakete).
+8. Öffne `https://<service-name>.onrender.com`. Prüfe:
+   - `/api/health` liefert `ok: true` sowie den Stream-/Chat-Status.
+   - `/api/stream/status` zeigt bei gesetztem `TWITCH_STREAM_KEY` `live: true` und `state: "live"` (bei fehlenden Tools `state: "unavailable"`).
+   - `/play`, `/lobby` und `/live` sind erreichbar.
 
-Falls du optionale Variablen wie Twitch oder Turso brauchst: Im Render-Dashboard den Service öffnen → **Environment** → **Add Environment Variable** → speichern; Render deployt automatisch neu.
-
-### 2. Variante B: Manueller Web Service (ohne `render.yaml`)
+### 2. Variante B: Manueller Web Service (Docker, ohne `render.yaml`)
 
 1. Render-Dashboard → **New +** → **Web Service**.
 2. Repository `runzfelix/twitch` verbinden. Branch `ki-bearbeitung` (oder `main` nach Merge) auswählen.
 3. Einstellungen setzen:
    - **Name:** `twitch-studio` (oder frei wählbar)
    - **Root Directory:** leer lassen
-   - **Runtime:** Node
-   - **Build Command:** `npm install && npm run build`
-   - **Start Command:** `npm start`
+   - **Runtime:** **Docker**
+   - **Dockerfile Path:** `./Dockerfile`
    - **Health Check Path:** `/api/health`
 4. Unter **Environment Variables** diese Werte anlegen:
 
    | Key | Value | Pflicht? |
    | --- | --- | --- |
-   | `NODE_ENV` | `production` | Ja – sonst wird das gebaute Frontend nicht ausgeliefert |
-   | `NODE_VERSION` | `22` | Empfohlen |
-   | `VITE_STUDIO_SERVER` | leer lassen | Nein – Same-Origin nutzen |
+   | `NODE_ENV` | `production` | Ja (das Dockerfile setzt es bereits) |
+   | `TWITCH_STREAM_KEY` | Stream-Key aus dem Twitch-Dashboard | Ja für den RTMP-Stream |
+   | `TWITCH_CHANNEL` | Twitch-Kanalname (ohne `#`) | Ja für den Chat-Bot |
+   | `TWITCH_BOT_USERNAME` | Twitch-Login des Chat-Bots (oder Kanalname) | Ja für den Chat-Bot |
+   | `TWITCH_BOT_OAUTH_TOKEN` | OAuth-Token mit `chat:read` und `chat:edit` | Ja für den Chat-Bot |
+   | `ADMIN_TOKEN` | beliebiges langes Geheimnis | Empfohlen – schützt Start/Stop-API und Studio-Buttons |
+   | `AUTO_STREAM` | `true` (Standard) | Nein – startet den Stream beim Boot automatisch |
+   | `PUBLIC_URL` | `https://<service-name>.onrender.com` | Nein – auf Render wird `RENDER_EXTERNAL_URL` automatisch verwendet |
+   | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` | Twitch-App-Credentials | Optional für OAuth-Login im Studio |
+   | `TWITCH_RTMP_URL` | `rtmp://live.twitch.tv/app` | Optional – z. B. näherer Twitch-Ingest |
+   | `STREAM_WIDTH` / `STREAM_HEIGHT` / `STREAM_FPS` / `STREAM_BITRATE` / `STREAM_PRESET` | `1280` / `720` / `30` / `2500k` / `veryfast` | Optional |
    | `LOBBY_URL` | `https://<service-name>.onrender.com/lobby` | Optional |
-   | `TURSO_DATABASE_URL` | Turso-Datenbank-URL | Optional |
-   | `TURSO_AUTH_TOKEN` | Turso-Token | Optional |
-   | `TWITCH_CLIENT_ID` / `TWITCH_CLIENT_SECRET` / `TWITCH_CHANNEL` / `TWITCH_STREAM_KEY` | Twitch-Werte | Optional |
+   | `TURSO_DATABASE_URL` / `TURSO_AUTH_TOKEN` | Turso-Datenbank | Optional für Persistenz |
+   | `VITE_STUDIO_SERVER` | leer lassen | Nein – Same-Origin nutzen |
 
-   `PORT` **nicht** manuell setzen – Render injiziert den Port automatisch.
-5. Instance Type wählen (Free/Starter) und auf **Create Web Service** klicken.
-6. Logs beobachten, bis `Your service is live` erscheint. Danach `/api/health` und `/play` im Browser testen.
+   `PORT` **nicht** manuell setzen – Render injiziert den Port automatisch. `TWITCH_BOT_TOKEN` bzw. `TWITCH_ACCESS_TOKEN` werden als Alternativen zu `TWITCH_BOT_OAUTH_TOKEN` akzeptiert.
+
+5. Instance Type **Standard** (2 GB RAM) wählen und auf **Create Web Service** klicken.
+6. Logs beobachten, bis `Your service is live` erscheint. Danach `/api/health`, `/api/stream/status`, `/live` und `/play` testen.
+
+### 2.1 Twitch-Stream und Chat-Bot einrichten
+
+1. **Stream-Key:** Im [Twitch Dashboard → Settings → Stream](https://dashboard.twitch.tv/settings/stream) den Primary Stream Key kopieren und in Render als `TWITCH_STREAM_KEY` eintragen. Kein `rtmp://` davor, kein `oauth:` – nur der Key.
+2. **Chat-Bot:** Entweder `TWITCH_BOT_USERNAME` + `TWITCH_BOT_OAUTH_TOKEN` (Token mit `chat:read chat:edit`) setzen, oder `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` konfigurieren, im Studio auf **Mit Twitch verbinden** klicken und den OAuth-Callback abwarten (der Token gilt dann bis zum nächsten Server-Neustart). Für dauerhaften Betrieb ist ein eigener Bot-Token als Umgebungsvariable empfohlen.
+3. **Arena-/Lobby-Links im Chat:** `PUBLIC_URL` setzen, falls die App nicht auf Render läuft; auf Render wird automatisch `RENDER_EXTERNAL_URL` genutzt. Der Bot postet pro neuer Arena-Runde den Link `PUBLIC_URL/live` und antwortet auf `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`.
+4. **Stream starten/stoppen:** Bei `AUTO_STREAM=true` startet der Server die Pipeline beim Boot automatisch und startet sie nach Abstürzen mit Backoff neu. Im Studio unter **Twitch → Live-Stream** oder per API stoppen:
+   ```bash
+   curl -X POST -H "x-admin-token: $ADMIN_TOKEN" https://<service-name>.onrender.com/api/stream/stop
+   curl -X POST -H "x-admin-token: $ADMIN_TOKEN" https://<service-name>.onrender.com/api/stream/start
+   ```
+   Nach `stop` bleibt der Stream aus (kein Auto-Restart), bis `start` erneut aufgerufen oder der Server neu gestartet wird.
 
 ### 3. Optional: Turso-Datenbank für dauerhafte Daten
 
-Ohne Datenbank läuft alles In-Memory: Nach einem Neustart oder Spin-down sind Spieler, Matches und Szenen weg. Für dauerhafte Speicherung:
+Ohne Datenbank läuft alles In-Memory: Nach einem Neustart sind Spieler, Matches, Musik-Queue und Szenen weg. Für dauerhafte Speicherung:
 
 1. Auf [turso.tech](https://turso.tech) anmelden, Datenbank anlegen und URL + Auth-Token kopieren.
 2. In Render unter **Environment** `TURSO_DATABASE_URL` und `TURSO_AUTH_TOKEN` setzen.
@@ -202,38 +246,45 @@ Ohne Datenbank läuft alles In-Memory: Nach einem Neustart oder Spin-down sind S
 
 ```bash
 docker build -t twitch-studio .
-docker run --rm -p 8787:8787 -e NODE_ENV=production twitch-studio
+docker run --rm -p 8787:8787 -e NODE_ENV=production -e TWITCH_STREAM_KEY= twitch-studio
 ```
 
-Danach `http://localhost:8787/api/health` und `http://localhost:8787/play` öffnen. Das Image kopiert `server.ts`, `db.ts`, `elo.ts`, `games.ts` sowie `src/engine` und `src/types.ts`, baut das Frontend und startet den Produktionsserver.
+Danach `http://localhost:8787/api/health`, `/api/stream/status` und `/play` öffnen. Für einen echten lokalen Teststream auf einem Linux-Rechner mit X11/Xvfb können `TWITCH_STREAM_KEY`, `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME` und `TWITCH_BOT_OAUTH_TOKEN` mitgegeben werden. Das Image enthält `server.ts`, `arena.ts`, `streamer.ts`, `twitchChat.ts`, `db.ts`, `elo.ts`, `games.ts`, `src/engine` und `src/types.ts` sowie `ffmpeg`, `chromium` und `xvfb`.
 
 ### 5. Deployment prüfen
 
 - **Healthcheck:** `curl https://<service-name>.onrender.com/api/health`
-- **Spielekatalog:** `curl https://<service-name>.onrender.com/api/games | head`
-- **Lokal gegen Bot spielen:** `/play` öffnen, Spiel wählen, Zug machen; Bot antwortet nach kurzer Verzögerung.
-- **Online-Duell:** In zwei Browser-Tabs (oder Geräten) Spieler in `/lobby` anlegen, Herausforderung annehmen, in der Lobby bei einem aktiven Match auf **Spielen** klicken und abwechselnd Züge machen.
+- **Stream-Status:** `curl https://<service-name>.onrender.com/api/stream/status`
+- **Chat-Status:** `curl https://<service-name>.onrender.com/api/chat/status`
+- **Arena-Show:** `curl https://<service-name>.onrender.com/api/arena | head`
+- **Live-Bühne:** `https://<service-name>.onrender.com/live` im Browser öffnen; dort laufen die autonome 50-Spiele-Arena, der Visualizer und die Musik-Queue.
+- **OBS-Browserquelle (optional):** `https://<service-name>.onrender.com/live` als Browserquelle (1280×720) einfügen — die Show läuft unabhängig davon, ob Studio/Lobby/Browser-Tabs geöffnet sind. Der Server-Stream rendert dieselbe Seite selbst in Chromium.
+- **Twitch-Chat testen:** Im Twitch-Chat `!help`, `!arena`, `!queue` und `!sr https://youtu.be/...` schreiben; neue Runden werden automatisch mit Arena-Link angekündigt.
 - **Automatische Tests:** `npm run typecheck && npm run lint && npm test && npm run build`
 
 ### Troubleshooting für Render
 
 | Problem | Ursache / Lösung |
 | --- | --- |
-| Build schlägt fehl mit „vite: not found“ oder Rollup/Rolldown-Fehler | Sicherstellen, dass Build Command `npm install && npm run build` ist und `package-lock.json` gepusht wurde. Auf Render (Linux) kein Termux-Workaround nötig. |
-| Build schlägt fehl mit „Cannot find module …/src/engine“ | Branch ist nicht aktuell oder Dateien unter `src/engine/` fehlen im Git-Repo. `git status` prüfen und committen/pushen. |
-| `/play` oder `/lobby` liefert 404, aber `/api/health` funktioniert | `NODE_ENV=production` fehlt. In Render unter Environment ergänzen und neu deployen. |
-| Healthcheck schlägt fehl / Service startet nicht | Render-Logs öffnen. Meist fehlt `PORT` (nicht setzen, Render liefert ihn) oder `npm start` wurde überschrieben. Start Command muss `npm start` sein. |
+| Build schlägt fehl oder Docker-Image startet nicht | Render-Logs öffnen. Der Service muss **Runtime: Docker** mit `Dockerfile` im Root nutzen; `render.yaml` verwenden oder manuell umstellen. |
+| `/api/stream/status` zeigt `unavailable` | Im Image fehlen `ffmpeg`, `Xvfb` oder Chromium, oder `FFMPEG_BIN`/`XVFB_BIN`/`CHROMIUM_BIN` zeigen auf falsche Pfade. Das mitgelieferte Dockerfile installiert die Pakete; kein Node-Runtime-Deployment verwenden. |
+| Stream startet nicht / bleibt `not_configured` | `TWITCH_STREAM_KEY` fehlt oder ist leer. Key ohne `rtmp://` und ohne `oauth:` eintragen. |
+| Stream bricht ab / Render startet Container neu | Instance-Typ **Standard** (2 GB) verwenden; Starter/Free mit 512 MB reicht für Chromium + FFmpeg nicht. Logs auf `[stream]`-Fehler prüfen; der Supervisor startet die Pipeline automatisch mit Backoff neu. |
+| Chat-Bot verbindet nicht | `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME` und `TWITCH_BOT_OAUTH_TOKEN` prüfen; Token braucht `chat:read` und `chat:edit`, Kanalname ohne `#`. `/api/chat/status` zeigt `lastError` und `joined`. |
+| Chat-Links zeigen auf localhost | `PUBLIC_URL` auf die öffentliche URL setzen (auf Render wird `RENDER_EXTERNAL_URL` automatisch genutzt). |
+| `/api/stream/start` liefert 403 | `ADMIN_TOKEN` ist gesetzt; Header `x-admin-token` oder `Authorization: Bearer <token>` mitsenden. Im Studio fragt die UI nach dem Token. |
+| `/play` oder `/lobby` liefert 404, aber `/api/health` funktioniert | `NODE_ENV=production` fehlt (Dockerfile setzt es); im Docker-Image wird `dist/` ausgeliefert. |
 | Frontend lädt, aber API/Socket-Verbindung schlägt fehl | `VITE_STUDIO_SERVER` muss leer sein, damit das Frontend Same-Origin nutzt. Falls gesetzt: löschen und **neu deployen** (Vite backt die Variable beim Build ein). |
 | Healthcheck wird grün, aber WebSocket verbindet nicht | Prüfen, ob wirklich der Render-Service selbst aufgerufen wird (nicht localhost). Render unterstützt WebSockets auf Web Services automatisch; `CORS_ORIGIN` leer lassen oder auf die Render-URL setzen. |
-| Daten sind nach Deploy/Neustart weg | Ohne `TURSO_DATABASE_URL` ist der Speicher flüchtig. Turso konfigurieren (siehe oben). Render-Free-Instanzen schlafen bei Inaktivität ein. |
-| Twitch-Login schlägt fehl | Callback-URL in der Twitch-App auf `https://<service-name>.onrender.com/twitch/callback` setzen und `TWITCH_*`-Variablen in Render eintragen. |
-| Deploy hängt oder ist sehr langsam | Erster Build dauert wegen `npm install` und Vite-Build etwas. Logs auf Speicher-/Netzwerkfehler prüfen und ggf. einmal **Manual Deploy → Clear build cache & deploy** ausführen. |
-| Lokal unter Termux: Vite startet nicht | Workaround aus dem Abschnitt „Hinweis für Termux/Android“ ausführen (`@rolldown/binding-wasm32-wasi@1.4.0` nachinstallieren). |
+| Daten sind nach Deploy/Neustart weg | Ohne `TURSO_DATABASE_URL` ist der Speicher flüchtig. Turso konfigurieren (siehe oben). |
+| Twitch-Login schlägt fehl | Callback-URL in der Twitch-App auf `https://<service-name>.onrender.com/twitch/callback` setzen und `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` in Render eintragen. |
+| Build schlägt fehl mit „Cannot find module …/src/engine“ | Branch ist nicht aktuell oder Dateien unter `src/engine/` fehlen im Git-Repo. `git status` prüfen und committen/pushen. |
+| Lokal unter Termux: Vite oder Streaming startet nicht | Workaround aus dem Abschnitt „Hinweis für Termux/Android“ ausführen. Termux hat kein `ffmpeg`/`Xvfb`/Chromium für den echten RTMP-Stream; dafür Render/Docker (Linux) verwenden. |
 
 ## Produktionsgrenzen
 
-- Videoveröffentlichung zu Twitch benötigt eine serverseitige RTMP/WebRTC/FFmpeg-Media-Pipeline; ein Browser allein kann keinen Stream sicher publizieren.
-- Twitch OAuth tauscht den Authorization Code serverseitig; Refresh-Token-Rotation, EventSub/IRC-Chatbot und Stream-Titel/Kategorie-API sind noch nicht implementiert.
+- Die Videoveröffentlichung zu Twitch läuft serverseitig über Xvfb + Chromium (`/live`) + FFmpeg/RTMP; das Docker-Image bringt dafür `ffmpeg`, `chromium` und `xvfb` mit. Auf Hosting-Umgebungen ohne diese Werkzeuge meldet `/api/stream/status` den Zustand `unavailable` inklusive fehlender Tools.
+- Twitch OAuth tauscht den Authorization Code serverseitig; der Chat-Bot nutzt Twitch-IRC über TLS mit Auto-Reconnect. Refresh-Token-Rotation, Token-Persistenz sowie Stream-Titel/Kategorie-API sind noch nicht implementiert.
 - Alle 50 Katalogspiele sind als echte, spielbare Engines umgesetzt; einige komplexe Brettspiele sind bewusst kompakte Varianten (z. B. Schach Blitz ohne Rochade/En Passant, Backgammon-Race, Go 9x9 mit Zuglimit).
 - Replays werden als Spielstand plus Aktionsliste gespeichert und angezeigt; ein animierter Schritt-für-Schritt-Replay-Player ist noch nicht umgesetzt.
 - Musik wird serverseitig als YouTube-URL validiert und in der Queue verwaltet; die eigentliche Wiedergabe öffnet YouTube und muss mit den jeweiligen Rechten und Plattformregeln konform sein.
@@ -241,4 +292,4 @@ Danach `http://localhost:8787/api/health` und `http://localhost:8787/play` öffn
 
 ## Tests & CI
 
-`npm test` führt Unit-Tests für Elo-Berechnung und Spiele-Katalog, einen Engine-Test (alle 50 Spiele werden deterministisch per Bot bis zum Ende gespielt) sowie Integrationstests gegen einen echten Serverprozess (REST, Match-Actions inklusive Validierung/Elo/Replay, Challenges, Musik, Szenen, Socket.IO/Chat) aus. `.github/workflows/ci.yml` führt Typecheck, Lint, Tests und Build auf Ubuntu mit Node 22 aus.
+`npm test` führt Unit-Tests für Elo-Berechnung und Spiele-Katalog, einen Engine-Test (alle 50 Spiele werden deterministisch per Bot bis zum Ende gespielt), Show-Tests (50 eindeutige Erscheinungsbilder, kompletter 50-Spiele-Durchlauf der Arena, beschleunigte 12-Stunden-Simulation mit 43.200 Server-Ticks und begrenztem Speicher), Twitch-Tests (IRC-Parser, `!sr`/`!queue`/`!arena`/`!lobby`/`!help`, Rundenlink, Streamer-Lebenszyklus mit Fake-Pipeline, Auto-Restart nach FFmpeg-Absturz und Key-Redaction) sowie Integrationstests gegen einen echten Serverprozess (REST, Match-Actions inklusive Validierung/Elo/Replay, Challenges, Musik, Szenen, Socket.IO/Chat, Admin-Token-Schutz für Stream-Start/Stop und Arena ohne verbundene Clients) aus. `.github/workflows/ci.yml` führt Typecheck, Lint, Tests und Build auf Ubuntu mit Node 22 aus. Für einen echten Echtzeit-Dauerlauf dient `npm run soak` (Standard 60 s; mit `SOAK_MS=43200000 npm run soak` 12 Stunden, inklusive Health-, Arena- und RSS-Überwachung).

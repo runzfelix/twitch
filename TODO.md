@@ -21,10 +21,10 @@
 - [ ] Twitch Refresh Token & Token-Persistenz in DB
 - [x] Twitch API Status-Endpunkt (Basis)
 - [ ] Twitch API Titel/Kategorie ändern
-- [ ] Twitch Chat Integration (EventSub/IRC)
+- [x] Twitch Chat Integration (IRC über TLS mit Reconnect, Rate-Limit und Runden-Ankündigungen)
 - [x] !sr-Queue System (YouTube-Validierung, Queue, Play-Status)
-- [ ] Command Handler (!lobby, !match, etc.)
-- [ ] FFmpeg Media-Pfad (RTMP Ingest/Egress)
+- [x] Command Handler (!sr, !queue, !arena, !lobby, !help)
+- [x] FFmpeg Media-Pfad (Xvfb + Chromium + FFmpeg RTMP-Egress mit Auto-Restart)
 
 ## 4. BACKEND-ARCHITEKTUR
 - [x] Basis Express + Socket.IO
@@ -48,8 +48,9 @@
 
 ## 7. MUSIK UND AUDIO-VISUALIZER
 - [x] YouTube-SR Integration & Rechteprüfung (serverseitige URL-Validierung)
-- [x] Web Audio Visualizer (Presets: Balken, Kreis, Welle)
+- [x] Web Audio Visualizer (Presets: Balken, Kreis, Welle, überarbeitetes Neon-Design)
 - [x] Visualizer als Szenen-Quelle
+- [x] Server-autonome Live-Arena mit 50 Erscheinungsbildern unter `/live` (OBS-Browserquelle, läuft ohne offene Clients weiter)
 - [ ] Direkte Audio-Wiedergabe im Browser (aktuell YouTube-Link)
 
 ## 8. REPLAY UND SPEICHERUNG
@@ -64,6 +65,7 @@
 ## 10. TESTS & QUALITÄT
 - [x] Unit-Tests (Elo, Logik, Katalog)
 - [x] API- & Socket-Tests
+- [x] 12h-beschleunigter Arena-Soak-Test + Echtzeit-Soak-Script (`npm run soak`)
 - [x] Build & Linting Fixes
 
 ## 11. DEPLOYMENT

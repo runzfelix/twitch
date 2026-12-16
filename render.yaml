@@ -1,13 +1,24 @@
 services:
   - type: web
     name: twitch-studio
-    runtime: node
-    plan: starter
-    buildCommand: npm install && npm run build
-    startCommand: npm start
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    # Chromium + Xvfb + FFmpeg + Node need more than the 512 MB Starter instance.
+    plan: standard
     healthCheckPath: /api/health
     envVars:
       - key: NODE_ENV
         value: production
-      - key: NODE_VERSION
-        value: 22
+      - key: AUTO_STREAM
+        value: "true"
+      # Secrets are entered in the Render dashboard when applying the blueprint.
+      - key: TWITCH_STREAM_KEY
+        sync: false
+      - key: TWITCH_CHANNEL
+        sync: false
+      - key: TWITCH_BOT_USERNAME
+        sync: false
+      - key: TWITCH_BOT_OAUTH_TOKEN
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false

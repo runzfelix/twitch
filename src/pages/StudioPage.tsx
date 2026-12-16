@@ -24,13 +24,14 @@ import type {
   SceneElement,
   SceneElementType,
   SceneSettings,
+  StreamStatus,
   TwitchStatus,
 } from '../types'
 import { MusicQueue } from '../components/MusicQueue'
 
 const STAGE_W = 1280
 const STAGE_H = 720
-const STORAGE_KEY = 'twitch-studio-scenes-v2'
+const STORAGE_KEY = 'twitch-studio-scenes-v3'
 
 const SOURCE_TYPES: SceneElementType[] = [
   'camera',
@@ -71,7 +72,7 @@ const SOURCE_DEFAULTS: Record<
   label: { w: 460, h: 96, settings: { text: 'Neuer Text', color: '#ffffff', fontSize: 48 } },
   video: { w: 480, h: 270, settings: { url: '' } },
   image: { w: 360, h: 240, settings: { src: '' } },
-  browser: { w: 640, h: 360, settings: { url: 'https://www.twitch.tv' } },
+  browser: { w: 640, h: 360, settings: { url: '/live' } },
 }
 
 function createId(prefix = 'id'): string {
@@ -111,9 +112,30 @@ function createElement(
 function createDefaultScenes(): Scene[] {
   return [
     {
+      id: 'scene-live-arena',
+      name: 'Live Arena (OBS)',
+      order_index: 0,
+      elements: [
+        {
+          id: 'el-live-browser',
+          type: 'browser',
+          x: 0,
+          y: 0,
+          w: STAGE_W,
+          h: STAGE_H,
+          rotation: 0,
+          opacity: 1,
+          zIndex: 1,
+          locked: false,
+          visible: true,
+          settings: { url: '/live' },
+        },
+      ],
+    },
+    {
       id: 'scene-arena',
       name: 'Arena',
-      order_index: 0,
+      order_index: 1,
       elements: [
         {
           id: createId('el'),
@@ -190,7 +212,7 @@ function createDefaultScenes(): Scene[] {
     {
       id: 'scene-lobby',
       name: 'Lobby',
-      order_index: 1,
+      order_index: 2,
       elements: [
         {
           id: createId('el'),
@@ -253,7 +275,7 @@ function createDefaultScenes(): Scene[] {
     {
       id: 'scene-music',
       name: 'Musik & Visualizer',
-      order_index: 2,
+      order_index: 3,
       elements: [
         {
           id: createId('el'),
@@ -528,6 +550,15 @@ function NumberInput({ label, value, onChange, min, max, step = 1 }: NumberInput
   )
 }
 
+const STREAM_STATE_LABELS: Record<StreamStatus['state'], string> = {
+  not_configured: 'Nicht konfiguriert',
+  unavailable: 'Werkzeuge fehlen',
+  stopped: 'Gestoppt',
+  starting: 'Startet…',
+  live: 'LIVE auf Twitch',
+  reconnecting: 'Verbindet neu…',
+}
+
 export function StudioPage({ studio }: { studio: StudioApi }) {
   const [scenes, setScenes] = useState<Scene[]>(loadLocalScenes)
   const [activeSceneId, setActiveSceneId] = useState<string>(() => scenes[0]?.id ?? '')
@@ -556,6 +587,9 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   const meterFrameRef = useRef<number>(0)
 
   const [twitchStatus, setTwitchStatus] = useState<TwitchStatus | null>(null)
+  const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null)
+  const [streamBusy, setStreamBusy] = useState(false)
+  const [streamError, setStreamError] = useState('')
 
   const activeScene = useMemo(
     () => scenes.find((scene) => scene.id === activeSceneId) ?? scenes[0],
@@ -593,16 +627,57 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
 
   useEffect(() => {
     let cancelled = false
-    api
-      .twitchStatus()
-      .then((status) => {
-        if (!cancelled) setTwitchStatus(status)
-      })
-      .catch(() => undefined)
+    const loadStatus = () => {
+      api
+        .twitchStatus()
+        .then((status) => {
+          if (!cancelled) {
+            setTwitchStatus(status)
+            if (status.stream) setStreamStatus(status.stream)
+          }
+        })
+        .catch(() => undefined)
+      api
+        .streamStatus()
+        .then((status) => {
+          if (!cancelled) setStreamStatus(status)
+        })
+        .catch(() => undefined)
+    }
+    loadStatus()
+    const timer = window.setInterval(loadStatus, 5000)
     return () => {
       cancelled = true
+      window.clearInterval(timer)
     }
   }, [])
+
+  const handleStreamAction = async (action: 'start' | 'stop', tokenOverride?: string) => {
+    setStreamBusy(true)
+    setStreamError('')
+    try {
+      const stored =
+        tokenOverride ?? window.localStorage.getItem('twitch-studio-admin-token') ?? undefined
+      const status =
+        action === 'start' ? await api.streamStart(stored) : await api.streamStop(stored)
+      setStreamStatus(status)
+    } catch (error) {
+      const message = errorMessage(error)
+      if (action === 'start' || action === 'stop') {
+        if (/Admin-Token|forbidden/i.test(message) && !tokenOverride) {
+          const token = window.prompt('Admin-Token für Stream-Steuerung eingeben:')
+          if (token?.trim()) {
+            window.localStorage.setItem('twitch-studio-admin-token', token.trim())
+            setStreamBusy(false)
+            return await handleStreamAction(action, token.trim())
+          }
+        }
+      }
+      setStreamError(message)
+    } finally {
+      setStreamBusy(false)
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -1175,6 +1250,9 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                 </span>
               </div>
               <div className="toolbar-actions">
+                <a className="btn btn-small" href="/live" target="_blank" rel="noreferrer">
+                  Live-Bühne öffnen ↗
+                </a>
                 <button
                   type="button"
                   className="btn btn-small"
@@ -1364,6 +1442,71 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                     der <code>.env</code>, um OAuth zu aktivieren.
                   </p>
                 )}
+                <div className="stream-control">
+                  <div className="twitch-status">
+                    <strong>Live-Stream</strong>
+                    <span
+                      className={`status-pill ${
+                        streamStatus?.state === 'live' ? 'status-ok' : ''
+                      }`}
+                    >
+                      {streamStatus ? STREAM_STATE_LABELS[streamStatus.state] : 'Lädt…'}
+                    </span>
+                  </div>
+                  {streamStatus?.lastError && (
+                    <p className="form-error small">{streamStatus.lastError}</p>
+                  )}
+                  {streamStatus && !streamStatus.configured && (
+                    <p className="muted small">
+                      Setze <code>TWITCH_STREAM_KEY</code> in der <code>.env</code>, damit der
+                      Server autonom zu Twitch streamt.
+                    </p>
+                  )}
+                  {streamStatus?.configured && (
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn btn-small btn-primary"
+                        disabled={
+                          streamBusy ||
+                          ['live', 'starting', 'unavailable', 'not_configured'].includes(
+                            streamStatus.state,
+                          )
+                        }
+                        onClick={() => void handleStreamAction('start')}
+                      >
+                        Stream starten
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-small"
+                        disabled={
+                          streamBusy ||
+                          ['stopped', 'unavailable', 'not_configured'].includes(streamStatus.state)
+                        }
+                        onClick={() => void handleStreamAction('stop')}
+                      >
+                        Stream stoppen
+                      </button>
+                    </div>
+                  )}
+                  {streamError && <p className="form-error small">{streamError}</p>}
+                  <div className="twitch-status">
+                    <strong>Chat-Bot</strong>
+                    <span className="status-pill">
+                      {twitchStatus?.chat?.configured
+                        ? twitchStatus.chat.joined
+                          ? 'Verbunden'
+                          : 'Verbindet…'
+                        : 'Nicht konfiguriert'}
+                    </span>
+                  </div>
+                  {twitchStatus?.chat?.configured && (
+                    <p className="muted small">
+                      !sr, !queue, !arena & Runden-Links laufen serverseitig weiter.
+                    </p>
+                  )}
+                </div>
               </div>
             </section>
 
@@ -1544,7 +1687,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                     placeholder={
                       selectedElement.type === 'video'
                         ? 'YouTube- oder Video-URL'
-                        : 'https://...'
+                        : '/live oder https://...'
                     }
                     value={selectedElement.settings.url ?? ''}
                     onChange={(event) => patchSettings(selectedElement, { url: event.target.value })}
