@@ -180,12 +180,56 @@ export interface ArenaSnapshot {
   leaderboard: ArenaLeaderboardEntry[]
   history: ArenaMatchSummary[]
   upcoming: Array<{ gameId: string; gameName: string }>
+  music?: ArenaMusicInfo
+}
+
+export interface ArenaMusicInfo {
+  playing: Song | null
+  upcoming: Song[]
+}
+
+export type StreamState =
+  | 'not_configured'
+  | 'unavailable'
+  | 'stopped'
+  | 'starting'
+  | 'live'
+  | 'reconnecting'
+
+export interface StreamStatus {
+  configured: boolean
+  available: boolean
+  live: boolean
+  state: StreamState
+  autostart: boolean
+  startedAt?: number
+  uptimeSeconds?: number
+  restarts: number
+  lastError?: string
+  resolution: string
+  fps: number
+  bitrate: string
+  pageUrl?: string
+  missing: string[]
+}
+
+export interface TwitchChatStatus {
+  configured: boolean
+  connected: boolean
+  joined: boolean
+  channel: string | null
+  username: string | null
+  messagesSent: number
+  commandsHandled: number
+  lastError?: string
 }
 
 export interface TwitchStatus {
   authenticated: boolean
   configured: boolean
   channel: string | null
+  chat?: TwitchChatStatus
+  stream?: StreamStatus
 }
 
 export interface PlayerProfile {

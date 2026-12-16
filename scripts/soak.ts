@@ -33,6 +33,14 @@ async function main() {
     NODE_ENV: 'test',
     ARENA_STEP_MS: process.env.ARENA_STEP_MS ?? '1100',
     RATE_LIMIT_MAX: '100000',
+    AUTO_STREAM: 'false',
+    TWITCH_STREAM_KEY: '',
+    TWITCH_BOT_OAUTH_TOKEN: '',
+    TWITCH_BOT_TOKEN: '',
+    TWITCH_BOT_USERNAME: '',
+    TWITCH_CHANNEL: '',
+    TWITCH_ACCESS_TOKEN: '',
+    ADMIN_TOKEN: '',
   }
   delete env.TURSO_DATABASE_URL
   delete env.TURSO_AUTH_TOKEN

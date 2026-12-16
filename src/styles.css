@@ -2280,7 +2280,6 @@ select:focus {
   background: rgba(8, 8, 16, 0.56);
   color: rgba(255, 255, 255, 0.74);
   font-size: clamp(0.68rem, 0.85vw, 0.8rem);
-  backdrop-filter: blur(10px);
 }
 
 .live-chip strong {
@@ -2308,8 +2307,7 @@ select:focus {
 .live-board-panel,
 .live-card {
   border: 1px solid rgba(255, 255, 255, 0.13);
-  background: linear-gradient(180deg, rgba(10, 10, 20, 0.78), rgba(7, 7, 14, 0.66));
-  backdrop-filter: blur(14px);
+  background: linear-gradient(180deg, rgba(10, 10, 20, 0.86), rgba(7, 7, 14, 0.82));
   border-radius: 20px;
   box-shadow: 0 24px 70px rgba(0, 0, 0, 0.42);
 }
@@ -2938,5 +2936,67 @@ select:focus {
   .live-history-card,
   .live-upcoming-card {
     display: none;
+  }
+}
+
+.stream-control {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.live-music-card .live-music-playing {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--live-accent, #b585ff) 16%, rgba(8, 8, 16, 0.55));
+  border: 1px solid color-mix(in srgb, var(--live-accent, #b585ff) 42%, transparent);
+  margin-bottom: 6px;
+}
+
+.live-music-playing strong,
+.live-music-upcoming strong {
+  font-size: 0.78rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.live-music-playing span {
+  color: rgba(255, 255, 255, 0.6);
+  font-size: 0.68rem;
+}
+
+.live-music-upcoming {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: rgba(255, 255, 255, 0.62);
+  font-size: 0.7rem;
+}
+
+.live-music-command {
+  margin-top: 6px;
+  color: var(--live-accent-3, #d7c4ff);
+  font-size: 0.66rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@media (max-height: 820px) {
+  .live-upcoming-card {
+    display: none;
+  }
+
+  .live-side {
+    gap: 8px;
+  }
+
+  .live-card {
+    padding: 9px 11px;
   }
 }

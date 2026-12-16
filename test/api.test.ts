@@ -22,7 +22,22 @@ async function api(path: string, options: RequestInit = {}) {
 }
 
 before(async () => {
-  const env = { ...process.env, PORT: String(port), NODE_ENV: 'test' }
+  const env = {
+    ...process.env,
+    PORT: String(port),
+    NODE_ENV: 'test',
+    AUTO_STREAM: 'false',
+    TWITCH_STREAM_KEY: '',
+    TWITCH_BOT_OAUTH_TOKEN: '',
+    TWITCH_BOT_TOKEN: '',
+    TWITCH_BOT_USERNAME: '',
+    TWITCH_CHANNEL: '',
+    TWITCH_ACCESS_TOKEN: '',
+    TWITCH_CLIENT_ID: '',
+    TWITCH_CLIENT_SECRET: '',
+    PUBLIC_URL: '',
+    ADMIN_TOKEN: '',
+  }
   delete env.TURSO_DATABASE_URL
   delete env.TURSO_AUTH_TOKEN
   serverProcess = spawn(process.execPath, ['--import', 'tsx', 'server.ts'], {
@@ -337,4 +352,27 @@ test('scene CRUD validates payloads', async () => {
     (await api('/api/scenes')).body.some((entry: { id: string }) => entry.id === 'scene-test'),
     false,
   )
+})
+
+test('chat, stream, twitch status and arena music info are exposed', async () => {
+  const chat = await api('/api/chat/status')
+  assert.equal(chat.status, 200)
+  assert.equal(typeof chat.body.configured, 'boolean')
+  assert.equal(typeof chat.body.connected, 'boolean')
+
+  const stream = await api('/api/stream/status')
+  assert.equal(stream.status, 200)
+  assert.equal(typeof stream.body.configured, 'boolean')
+  assert.equal(stream.body.live, false)
+  assert.ok(['not_configured', 'unavailable', 'stopped'].includes(stream.body.state))
+
+  const twitch = await api('/api/twitch/status')
+  assert.equal(twitch.status, 200)
+  assert.equal(typeof twitch.body.chat, 'object')
+  assert.equal(typeof twitch.body.stream, 'object')
+
+  const arena = await api('/api/arena')
+  assert.equal(arena.status, 200)
+  assert.ok(arena.body.music)
+  assert.ok(Array.isArray(arena.body.music.upcoming))
 })

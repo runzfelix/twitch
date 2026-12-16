@@ -58,6 +58,7 @@ export function ShowVisualizer({ theme, energy = 0.55, className = '' }: ShowVis
     let height = 0
     let dpr = 1
     let animationId = 0
+    let lastFrameAt = 0
 
     const resize = () => {
       const rect = canvas.getBoundingClientRect()
@@ -317,6 +318,13 @@ export function ShowVisualizer({ theme, energy = 0.55, className = '' }: ShowVis
     }
 
     const draw = (now: number) => {
+      // OBS/Chromium capture runs at 30 fps; matching that keeps software
+      // rendering CPU usage on the rendering server low without looking choppy.
+      if (now - lastFrameAt < 1000 / 30) {
+        animationId = requestAnimationFrame(draw)
+        return
+      }
+      lastFrameAt = now
       if (width <= 0 || height <= 0) {
         animationId = requestAnimationFrame(draw)
         return

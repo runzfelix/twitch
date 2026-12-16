@@ -21,10 +21,10 @@
 - [ ] Twitch Refresh Token & Token-Persistenz in DB
 - [x] Twitch API Status-Endpunkt (Basis)
 - [ ] Twitch API Titel/Kategorie ändern
-- [ ] Twitch Chat Integration (EventSub/IRC)
+- [x] Twitch Chat Integration (IRC über TLS mit Reconnect, Rate-Limit und Runden-Ankündigungen)
 - [x] !sr-Queue System (YouTube-Validierung, Queue, Play-Status)
-- [ ] Command Handler (!lobby, !match, etc.)
-- [ ] FFmpeg Media-Pfad (RTMP Ingest/Egress)
+- [x] Command Handler (!sr, !queue, !arena, !lobby, !help)
+- [x] FFmpeg Media-Pfad (Xvfb + Chromium + FFmpeg RTMP-Egress mit Auto-Restart)
 
 ## 4. BACKEND-ARCHITEKTUR
 - [x] Basis Express + Socket.IO

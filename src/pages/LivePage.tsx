@@ -311,6 +311,28 @@ export function LivePage() {
               )}
             </section>
 
+            <section className="live-card live-music-card">
+              <div className="live-card-title">Musik-Queue · !sr</div>
+              {snapshot.music?.playing ? (
+                <div className="live-music-playing">
+                  <strong>{snapshot.music.playing.title}</strong>
+                  <span>angefragt von {snapshot.music.playing.requestedBy}</span>
+                </div>
+              ) : (
+                <p className="live-empty">Noch kein Song in der Queue.</p>
+              )}
+              {snapshot.music && snapshot.music.upcoming.length > 0 && (
+                <div className="live-music-upcoming">
+                  {snapshot.music.upcoming.slice(0, 3).map((song, index) => (
+                    <span key={song.id}>
+                      {index + 1}. {song.title}
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="live-music-command">!sr &lt;YouTube-Link&gt; im Chat</div>
+            </section>
+
             <section className="live-card">
               <div className="live-card-title">Arena-Legende</div>
               <ol className="live-leaderboard">
