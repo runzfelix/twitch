@@ -29,5 +29,5 @@ COPY --from=build /app/tsconfig.app.json ./tsconfig.app.json
 COPY --from=build /app/tsconfig.node.json ./tsconfig.node.json
 EXPOSE 8787
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD-SHELL wget -qO- "http://127.0.0.1:${PORT:-8787}/api/health" || exit 1
+  CMD wget -qO- "http://127.0.0.1:${PORT:-8787}/api/health" || exit 1
 CMD ["npm", "start"]
