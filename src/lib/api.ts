@@ -1,4 +1,5 @@
 import type {
+  ArenaSnapshot,
   Challenge,
   Game,
   GameCategory,
@@ -88,6 +89,7 @@ function post<T>(path: string, body: unknown): Promise<T> {
 export const api = {
   health: () => request<{ ok: boolean; database: string }>('/api/health'),
   getState: () => request<StudioState>('/api/state'),
+  getArena: () => request<ArenaSnapshot>('/api/arena'),
   getGames: () =>
     request<{ count: number; categories: GameCategory[]; games: Game[] }>('/api/games'),
   getPlayer: (id: string) => request<PlayerProfile>(`/api/players/${encodeURIComponent(id)}`),

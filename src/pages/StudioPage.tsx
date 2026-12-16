@@ -30,7 +30,7 @@ import { MusicQueue } from '../components/MusicQueue'
 
 const STAGE_W = 1280
 const STAGE_H = 720
-const STORAGE_KEY = 'twitch-studio-scenes-v2'
+const STORAGE_KEY = 'twitch-studio-scenes-v3'
 
 const SOURCE_TYPES: SceneElementType[] = [
   'camera',
@@ -71,7 +71,7 @@ const SOURCE_DEFAULTS: Record<
   label: { w: 460, h: 96, settings: { text: 'Neuer Text', color: '#ffffff', fontSize: 48 } },
   video: { w: 480, h: 270, settings: { url: '' } },
   image: { w: 360, h: 240, settings: { src: '' } },
-  browser: { w: 640, h: 360, settings: { url: 'https://www.twitch.tv' } },
+  browser: { w: 640, h: 360, settings: { url: '/live' } },
 }
 
 function createId(prefix = 'id'): string {
@@ -111,9 +111,30 @@ function createElement(
 function createDefaultScenes(): Scene[] {
   return [
     {
+      id: 'scene-live-arena',
+      name: 'Live Arena (OBS)',
+      order_index: 0,
+      elements: [
+        {
+          id: 'el-live-browser',
+          type: 'browser',
+          x: 0,
+          y: 0,
+          w: STAGE_W,
+          h: STAGE_H,
+          rotation: 0,
+          opacity: 1,
+          zIndex: 1,
+          locked: false,
+          visible: true,
+          settings: { url: '/live' },
+        },
+      ],
+    },
+    {
       id: 'scene-arena',
       name: 'Arena',
-      order_index: 0,
+      order_index: 1,
       elements: [
         {
           id: createId('el'),
@@ -190,7 +211,7 @@ function createDefaultScenes(): Scene[] {
     {
       id: 'scene-lobby',
       name: 'Lobby',
-      order_index: 1,
+      order_index: 2,
       elements: [
         {
           id: createId('el'),
@@ -253,7 +274,7 @@ function createDefaultScenes(): Scene[] {
     {
       id: 'scene-music',
       name: 'Musik & Visualizer',
-      order_index: 2,
+      order_index: 3,
       elements: [
         {
           id: createId('el'),
@@ -1175,6 +1196,9 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                 </span>
               </div>
               <div className="toolbar-actions">
+                <a className="btn btn-small" href="/live" target="_blank" rel="noreferrer">
+                  Live-Bühne öffnen ↗
+                </a>
                 <button
                   type="button"
                   className="btn btn-small"
@@ -1544,7 +1568,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                     placeholder={
                       selectedElement.type === 'video'
                         ? 'YouTube- oder Video-URL'
-                        : 'https://...'
+                        : '/live oder https://...'
                     }
                     value={selectedElement.settings.url ?? ''}
                     onChange={(event) => patchSettings(selectedElement, { url: event.target.value })}

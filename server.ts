@@ -11,6 +11,7 @@ import { createDatabase, initializeDatabase } from './db.js'
 import type { PersistedScene, SceneElement } from './db.js'
 import { eloUpdate } from './elo.js'
 import { GAMES, findGame } from './games.js'
+import { createArenaDirector } from './arena.ts'
 import { getEngine } from './src/engine/index.ts'
 import type { GameAction, GameStateBase } from './src/engine/types.ts'
 
@@ -44,6 +45,8 @@ const app = express()
 const httpServer = createServer(app)
 const io = new Server(httpServer, {
   cors: { origin: process.env.CORS_ORIGIN ?? true },
+  pingInterval: 25_000,
+  pingTimeout: 30_000,
 })
 
 const db = await createDatabase()
@@ -60,6 +63,9 @@ const ALLOWED_YOUTUBE_HOSTS = new Set([
 const MAX_BODY_SIZE = '256kb'
 const RATE_LIMIT_WINDOW_MS = 60_000
 const RATE_LIMIT_MAX = Number(process.env.RATE_LIMIT_MAX ?? 600)
+const MAX_FINISHED_MATCHES = Math.max(10, Number(process.env.MAX_FINISHED_MATCHES ?? 250))
+const MAX_MUSIC_QUEUE = Math.max(10, Number(process.env.MAX_MUSIC_QUEUE ?? 200))
+const MAX_CHALLENGES = Math.max(20, Number(process.env.MAX_CHALLENGES ?? 300))
 
 type MatchFormat = 'BO3' | 'BO5' | 'BO7' | 'FIRST_TO_20'
 type PlayerStatus = 'ready' | 'playing' | 'inactive'
@@ -115,6 +121,51 @@ const state = {
   scenes: [] as PersistedScene[],
   challenges: [] as Challenge[],
   lobbyLink: process.env.LOBBY_URL ?? '',
+}
+
+const arenaStepMs = Number(process.env.ARENA_STEP_MS ?? 1100)
+const arena = createArenaDirector({
+  stepMs: Number.isFinite(arenaStepMs) ? arenaStepMs : 1100,
+  enabled: process.env.ARENA_ENABLED !== 'false',
+  onUpdate: (snapshot) => io.emit('arena:update', snapshot),
+})
+
+function getPublicState() {
+  return { ...state, arena: arena.getSnapshot() }
+}
+
+function pruneFinishedMatches() {
+  const finished = state.matches.filter((match) => match.status === 'finished')
+  if (finished.length <= MAX_FINISHED_MATCHES) return
+  const removeIds = new Set(
+    [...finished]
+      .sort((a, b) => (a.finishedAt ?? a.startedAt) - (b.finishedAt ?? b.startedAt))
+      .slice(0, finished.length - MAX_FINISHED_MATCHES)
+      .map((match) => match.id),
+  )
+  state.matches = state.matches.filter((match) => !removeIds.has(match.id))
+}
+
+function pruneMusicQueue() {
+  if (state.musicQueue.length <= MAX_MUSIC_QUEUE) return
+  const active = state.musicQueue.find((song) => song.status === 'playing')
+  const queued = state.musicQueue.filter((song) => song.status !== 'playing')
+  const kept = new Set(queued.slice(-(MAX_MUSIC_QUEUE - (active ? 1 : 0))).map((song) => song.id))
+  state.musicQueue = state.musicQueue.filter(
+    (song) => song.status === 'playing' || kept.has(song.id),
+  )
+}
+
+function pruneChallenges() {
+  if (state.challenges.length <= MAX_CHALLENGES) return
+  const pending = state.challenges.filter((challenge) => challenge.status === 'pending')
+  const resolvedLimit = Math.max(0, MAX_CHALLENGES - pending.length)
+  const resolved = state.challenges
+    .filter((challenge) => challenge.status !== 'pending')
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, resolvedLimit)
+  const keep = new Set([...pending, ...resolved].map((challenge) => challenge.id))
+  state.challenges = state.challenges.filter((challenge) => keep.has(challenge.id))
 }
 
 // Zod schemas for all inputs
@@ -277,6 +328,7 @@ async function finalizeMatch(match: Match, winnerId: string | undefined, replay?
   io.emit('match:finished', match)
   io.emit('match:update', match)
   io.emit('players:update', state.players)
+  pruneFinishedMatches()
 }
 
 async function loadStateFromDatabase() {
@@ -392,17 +444,28 @@ const cleanupTimer = setInterval(() => {
 cleanupTimer.unref()
 
 // Health and catalog endpoints
-app.get('/api/health', (_req, res) =>
+app.get('/api/health', (_req, res) => {
+  const arenaSnapshot = arena.getSnapshot()
   res.json({
     ok: true,
     service: 'twitch-studio',
     database: db ? 'turso' : 'memory',
     uptime: Math.round(process.uptime()),
     timestamp: Date.now(),
-  }),
-)
+    arena: {
+      enabled: arenaSnapshot.enabled,
+      running: arenaSnapshot.running,
+      gameId: arenaSnapshot.gameId,
+      round: arenaSnapshot.round,
+      totalMatches: arenaSnapshot.totalMatches,
+      errors: arenaSnapshot.errors,
+    },
+  })
+})
 
-app.get('/api/state', (_req, res) => res.json(state))
+app.get('/api/state', (_req, res) => res.json(getPublicState()))
+
+app.get('/api/arena', (_req, res) => res.json(arena.getSnapshot()))
 
 app.get('/api/games', (_req, res) =>
   res.json({ count: GAMES.length, categories: ['board', 'action', 'memory', 'reflex', 'strategy'], games: GAMES }),
@@ -563,6 +626,7 @@ app.post('/api/challenges', (req, res) => {
     createdAt: Date.now(),
   }
   state.challenges.push(challenge)
+  pruneChallenges()
   io.emit('challenges:update', state.challenges)
   res.status(201).json(challenge)
 })
@@ -634,6 +698,7 @@ app.post('/api/music', async (req, res) => {
     status: 'queued',
   }
   state.musicQueue.push(song)
+  pruneMusicQueue()
   await runDb(
     'INSERT INTO music_queue(id,title,url,requested_by,status,created_at) VALUES(?,?,?,?,?,?)',
     [song.id, song.title, song.url, song.requestedBy, song.status, new Date().toISOString()],
@@ -760,8 +825,9 @@ app.post('/api/twitch/callback', async (req, res) => {
 
 // Real-time Socket.IO events
 io.on('connection', (socket) => {
-  socket.emit('studio:state', state)
+  socket.emit('studio:state', getPublicState())
   socket.emit('challenges:update', state.challenges)
+  socket.emit('arena:update', arena.getSnapshot())
 
   socket.on('heartbeat', (payload: unknown) => {
     const parsed = heartbeatSchema.safeParse(payload)
@@ -826,8 +892,23 @@ if (process.env.NODE_ENV === 'production') {
   }
 }
 
+httpServer.keepAliveTimeout = 65_000
+httpServer.headersTimeout = 66_000
+httpServer.on('clientError', (_error, socket) => {
+  if (socket.writable) socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
+})
+arena.start()
 httpServer.listen(port, '0.0.0.0', () => {
-  console.log(`Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage)`)
+  console.log(
+    `Twitch Studio server listening on ${port} (${db ? 'turso' : 'memory'} storage, arena ${arena.isRunning() ? 'live' : 'disabled'})`,
+  )
+})
+
+process.on('unhandledRejection', (reason) => {
+  console.error('[server] unhandled rejection:', reason instanceof Error ? reason.message : reason)
+})
+process.on('uncaughtException', (error) => {
+  console.error('[server] uncaught exception:', error)
 })
 
 let shuttingDown = false
@@ -835,6 +916,7 @@ function shutdown(signal: string) {
   if (shuttingDown) return
   shuttingDown = true
   console.log(`[server] ${signal} received, shutting down...`)
+  arena.stop()
   clearInterval(inactivityTimer)
   clearInterval(cleanupTimer)
   io.close()

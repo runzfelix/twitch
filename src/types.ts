@@ -1,4 +1,4 @@
-import type { GameStateBase } from './engine/types.ts'
+import type { GameAction, GameStateBase, GameView } from './engine/types.ts'
 
 export type SceneElementType =
   | 'camera'
@@ -116,6 +116,70 @@ export interface StudioState {
   scenes: Scene[]
   challenges: Challenge[]
   lobbyLink: string
+  arena?: ArenaSnapshot
+}
+
+export interface ArenaPlayerInfo {
+  id: string
+  name: string
+}
+
+export interface ArenaLeaderboardEntry {
+  id: string
+  name: string
+  wins: number
+  draws: number
+  losses: number
+  games: number
+}
+
+export interface ArenaMatchSummary {
+  matchId: string
+  round: number
+  gameId: string
+  gameName: string
+  winnerId?: string
+  winnerName?: string
+  draw: boolean
+  resultText: string
+  finishedAt: number
+  turns: number
+}
+
+export interface ArenaSnapshot {
+  enabled: boolean
+  running: boolean
+  matchId: string
+  round: number
+  gameId: string
+  gameName: string
+  gameCategory: GameCategory
+  gameIndex: number
+  gameCount: number
+  playerIds: string[]
+  players: ArenaPlayerInfo[]
+  viewerId: string
+  gameState: GameStateBase
+  view: GameView
+  status: 'playing' | 'finished'
+  winnerId?: string
+  winnerName?: string
+  draw?: boolean
+  resultText: string
+  turn: number
+  actionCount: number
+  lastAction?: { playerId: string; action: GameAction; at: number }
+  startedAt: number
+  finishedAt?: number
+  lastMoveAt: number
+  stepMs: number
+  totalMatches: number
+  totalTurns: number
+  errors: number
+  lastError?: string
+  leaderboard: ArenaLeaderboardEntry[]
+  history: ArenaMatchSummary[]
+  upcoming: Array<{ gameId: string; gameName: string }>
 }
 
 export interface TwitchStatus {

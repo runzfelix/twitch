@@ -7,6 +7,7 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 ### Studio (`/`)
 - OBS-artiger Workspace mit Szenenliste, Quellenliste, 16:9-Bühne und Eigenschaften-Panel
 - Szenen-CRUD, Umbenennen, Sortieren, Duplizieren und Löschen
+- Standard-Szene „Live Arena (OBS)“ als 1280×720-Browserquelle auf `/live`; weitere Szenen für Kamera, Chat, Musik und Lobby
 - Quellen: Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik-Visualizer, Text, Video, Bild und Browser
 - Drag & Drop, Resize und Rotation per Maus oder Touch, Pfeiltasten-Nudging und Entf-Shortcut
 - Ebenen-Management (Vordergrund/Hintergrund), Sperren, Sichtbarkeit, Deckkraft und Rotation
@@ -32,12 +33,20 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 - Unterstützte Spiele: Tic Tac Toe, Vier Gewinnt, Schach Blitz, Dame, Reversi, Backgammon-Race, Mühle, Go 9x9, Checkers, Connect Five, Asteroids, Pong Duel, Snake, Breakout, Space Invaders, Flappy Dash, Brick Blaster, Racer 2D, Tank Arena, Laser Maze, Memory Match, Simon Says, Card Recall, Number Grid, Pattern Path, Emoji Pairs, Sequence Echo, Tile Flip, Word Memory, Color Count, Reaction Tap, Whack A Mole, Quick Draw, Target Rush, Color Reflex, Go No Go, Aim Trainer, Typing Sprint, Balance Beam, Catch The Light, Tower Defense, Schach Taktik, Colony Build, Island Control, Mine Sweeper, Sudoku Duell, Chess Puzzle, Resource Race, Dungeon Tactics und Fleet Command
 - Keine Chart-Libraries: Visualisierungen und Spielbretter nutzen SVG/CSS
 
+### Immer-live-Bühne (`/live`, auch `/arena`)
+- Server-autonome Arena: Bot-gegen-Bot-Matches laufen dauerhaft auf dem Server weiter, auch wenn kein Browser, Tab oder Socket verbunden ist
+- Automatischer Rundlauf durch alle 50 Spiele mit eigenem Erscheinungsbild pro Spiel: 50 eindeutige Farbpaletten, Szenennamen und animierte Hintergrundmuster (Grid, Ringe, Balken, Wellen, Sterne, Orbit, Diamanten, Dreiecke, Regen, Tunnel)
+- Großer Live-Visualizer als Fullscreen-Canvas, Spielbrett in Echtzeit, Arena-Legende, letzte Matches und Vorschau der nächsten Spiele
+- Reconnect-fähige Socket.IO-Verbindung inklusive HTTP-Fallback, damit die Szene nach Verbindungsabbrüchen automatisch weiterläuft
+- Direkt als OBS-Browserquelle nutzbar: `https://<dein-service>.onrender.com/live` (1280×720 oder 1920×1080, Browserquelle auf 100 %)
+
 ### Backend
 - REST-API mit Zod-Validierung für alle Eingaben
-- Socket.IO-Echtzeitereignisse für Spieler, Matches (`match:update`, `match:finished`), Herausforderungen, Musik, Szenen und Chat
+- Socket.IO-Echtzeitereignisse für Spieler, Matches (`match:update`, `match:finished`), Herausforderungen, Musik, Szenen, Chat und Arena (`arena:update`)
 - Rate-Limiting, Security-Header, CORS, begrenzte Body-Größe, JSON-404/Error-Handler und Graceful Shutdown
+- Speicherbegrenzung für Dauerbetrieb: alte abgeschlossene Matches, Musikwünsche und Herausforderungen werden automatisch aufgeräumt (konfigurierbar über `MAX_*`-Variablen)
 - Turso-Persistenz, sobald `TURSO_DATABASE_URL` gesetzt ist, inklusive Schema-Erstellung und Laden des Zustands beim Start; sonst In-Memory-Betrieb
-- Health-Endpunkt `/api/health`
+- Health-Endpunkt `/api/health` inklusive Arena-Status; separater Arena-Snapshot unter `/api/arena`
 
 ## Voraussetzungen
 
@@ -56,6 +65,7 @@ npm run dev:full
 - Studio: http://localhost:5173
 - Lobby: http://localhost:5173/lobby
 - Spielen: http://localhost:5173/play
+- Immer-live-Bühne: http://localhost:5173/live
 - API: http://localhost:8787/api/health
 
 Im Dev-Modus proxied Vite `/api` und `/socket.io` an das Backend. `.env` wird vom Server automatisch gelesen (nur Server-Secrets, niemals mit `VITE_` prefixen).
@@ -77,7 +87,8 @@ TypeScript ist aus demselben Grund auf `~5.9.3` gepinnt (die JS-Implementierung 
 npm run dev:full   # Vite + Express parallel
 npm run build      # Typecheck + Production-Build nach dist/
 npm start          # Express-Server (Production serviert dist/, wenn NODE_ENV=production)
-npm test           # Unit-, Engine- und API/Socket-Integrationstests
+npm test           # Unit-, Engine- und API/Socket-Integrationstests inkl. 12h-Simulation
+npm run soak       # Echtzeit-Soak-Test (Standard 60s), z. B. 12h: SOAK_MS=43200000 npm run soak
 npm run lint       # oxlint (0 Warnings)
 npm run typecheck  # tsc -b
 ```
@@ -93,6 +104,9 @@ Siehe `.env.example`:
 - `LOBBY_URL` (optional, Anzeige-Link in der UI, z. B. `https://<dein-service>.onrender.com/lobby`)
 - `RATE_LIMIT_MAX` (Standard `600` Requests/Minute/IP)
 - `PLAYER_INACTIVITY_MS` (Standard `300000`)
+- `ARENA_ENABLED` (Standard `true`; server-autonome Arena ein/aus)
+- `ARENA_STEP_MS` (Standard `1100` ms pro Bot-Aktion; für Tests heruntersetzbar, Minimum 25 ms)
+- `MAX_FINISHED_MATCHES`, `MAX_MUSIC_QUEUE`, `MAX_CHALLENGES` (Standard `250`, `200`, `300`; Speicherobergrenzen für Dauerbetrieb)
 - `TWITCH_CLIENT_ID`, `TWITCH_CLIENT_SECRET`, `TWITCH_CHANNEL`, `TWITCH_STREAM_KEY`
 - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
 
@@ -102,8 +116,9 @@ Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
 
 | Methode | Pfad | Zweck |
 | --- | --- | --- |
-| GET | `/api/health` | Health-Check |
-| GET | `/api/state` | Kompletter Lobby-/Studio-Zustand inkl. Matches und Spielständen |
+| GET | `/api/health` | Health-Check inkl. Arena-Status/Uptime |
+| GET | `/api/state` | Kompletter Lobby-/Studio-Zustand inkl. Matches, Spielständen und Arena-Snapshot |
+| GET | `/api/arena` | Aktueller Snapshot der immer-laufenden Arena-Show |
 | GET | `/api/games`, `/api/games/:id` | 50-Spiele-Katalog |
 | POST | `/api/players`, GET `/api/players/:id` | Spieler beitreten, Profil + Historie |
 | POST | `/api/challenges`, `/api/challenges/:id/respond` | Herausforderung senden/beantworten |
@@ -210,6 +225,8 @@ Danach `http://localhost:8787/api/health` und `http://localhost:8787/play` öffn
 ### 5. Deployment prüfen
 
 - **Healthcheck:** `curl https://<service-name>.onrender.com/api/health`
+- **Arena-Show:** `curl https://<service-name>.onrender.com/api/arena | head`
+- **OBS-Browserquelle:** `https://<service-name>.onrender.com/live` als Browserquelle (1280×720 oder 1920×1080) einfügen — die Show läuft unabhängig davon, ob Studio/Lobby/Browser-Tabs geöffnet sind, und verbindet sich nach Netzwerkabbrüchen automatisch neu.
 - **Spielekatalog:** `curl https://<service-name>.onrender.com/api/games | head`
 - **Lokal gegen Bot spielen:** `/play` öffnen, Spiel wählen, Zug machen; Bot antwortet nach kurzer Verzögerung.
 - **Online-Duell:** In zwei Browser-Tabs (oder Geräten) Spieler in `/lobby` anlegen, Herausforderung annehmen, in der Lobby bei einem aktiven Match auf **Spielen** klicken und abwechselnd Züge machen.
@@ -241,4 +258,4 @@ Danach `http://localhost:8787/api/health` und `http://localhost:8787/play` öffn
 
 ## Tests & CI
 
-`npm test` führt Unit-Tests für Elo-Berechnung und Spiele-Katalog, einen Engine-Test (alle 50 Spiele werden deterministisch per Bot bis zum Ende gespielt) sowie Integrationstests gegen einen echten Serverprozess (REST, Match-Actions inklusive Validierung/Elo/Replay, Challenges, Musik, Szenen, Socket.IO/Chat) aus. `.github/workflows/ci.yml` führt Typecheck, Lint, Tests und Build auf Ubuntu mit Node 22 aus.
+`npm test` führt Unit-Tests für Elo-Berechnung und Spiele-Katalog, einen Engine-Test (alle 50 Spiele werden deterministisch per Bot bis zum Ende gespielt), Show-Tests (50 eindeutige Erscheinungsbilder, kompletter 50-Spiele-Durchlauf der Arena, beschleunigte 12-Stunden-Simulation mit 43.200 Server-Ticks und begrenztem Speicher) sowie Integrationstests gegen einen echten Serverprozess (REST, Match-Actions inklusive Validierung/Elo/Replay, Challenges, Musik, Szenen, Socket.IO/Chat und Arena ohne verbundene Clients) aus. `.github/workflows/ci.yml` führt Typecheck, Lint, Tests und Build auf Ubuntu mit Node 22 aus. Für einen echten Echtzeit-Dauerlauf dient `npm run soak` (Standard 60 s; mit `SOAK_MS=43200000 npm run soak` 12 Stunden, inklusive Health-, Arena- und RSS-Überwachung).

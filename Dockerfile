@@ -12,6 +12,7 @@ COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server.ts ./server.ts
+COPY --from=build /app/arena.ts ./arena.ts
 COPY --from=build /app/db.ts ./db.ts
 COPY --from=build /app/elo.ts ./elo.ts
 COPY --from=build /app/games.ts ./games.ts
