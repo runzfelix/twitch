@@ -13,12 +13,13 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 - Standard-Szene „Live Arena (OBS)“ als 1280×720-Browserquelle auf `/live`; weitere Szenen für Kamera, Chat, Musik und Lobby
 - Quellen: Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik-Visualizer, Text, Video, Bild und Browser
 - Bildschirm- und Kameraquellen sind prozentual zuschneidbar (`cropX`, `cropY`, `cropW`, `cropH`); mehrere Bildschirm-Quellen können verschiedene Ausschnitte gleichzeitig im Stream verteilen
+- Automatische iPad-Drehungskorrektur für Bildschirmquellen: iPad-Safari liefert den geteilten Bildschirm oft 90° nach rechts gedreht, deshalb wird auf dem iPad standardmäßig 90° links ausgeglichen (pro Quelle auch manuell einstellbar)
 - Bildschirm-/Kamera-Frames werden aus dem Studio per Socket.IO an den Server gesendet und im Live-Kompositor dargestellt
 - Drag & Drop, Resize und Rotation per Maus oder Touch, Pfeiltasten-Nudging und Entf-Shortcut
 - Ebenen-Management (Vordergrund/Hintergrund), Sperren, Sichtbarkeit, Deckkraft und Rotation
 - Szenen werden lokal im `localStorage` gespeichert und können über die API in Turso/Server gespeichert und geladen werden
 - Medien-Mixer: Kamera, Bildschirmfreigabe und Mikrofon mit Geräteauswahl, Fehlerbehandlung und RMS-Pegelanzeige
-- Musik-Queue mit YouTube-URL-Prüfung, serverseitiger Audiowiedergabe im Stream und Visualizer-Presets (Balken, Kreis, Welle)
+- Musik-Queue mit YouTube-URL-Prüfung, serverseitiger Audiowiedergabe im Stream und Visualizer-Presets (Balken, Kreis, Welle); Audio-Status, Tool-Prüfung und Testton-Button im Studio
 - Twitch-Status, Chat-Bot-Diagnose (`lastError`, Verbindung, Befehlszähler) und OAuth-Login/Callback-Flow (Konfiguration über Server-Umgebungsvariablen)
 
 ### Lobby (`/lobby`)
@@ -146,7 +147,8 @@ Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
 | GET/POST/DELETE | `/api/music`, `/api/music/:id`, `/api/music/:id/play` | Musik-Queue |
 | GET/POST/DELETE | `/api/scenes`, `/api/scenes/:id` | Szenen-Persistenz |
 | GET/POST | `/api/live/scene` | Aktive Live-Szene lesen/setzen (leer = Arena-Show) |
-| GET | `/api/audio/status` | Status der serverseitigen Song-Audio-Bridge |
+| GET | `/api/audio/status` | Status der serverseitigen Song-Audio-Bridge (inkl. Clients, yt-dlp/FFmpeg-Verfügbarkeit) |
+| POST | `/api/audio/test` | Kurzen Testton in den laufenden Stream senden (Diagnose) |
 | GET | `/api/twitch/status`, `/api/twitch/login` | Twitch-Status/OAuth-Start (inkl. Chat- und Stream-Status) |
 | POST | `/api/twitch/callback` | Twitch-Authorization-Code-Austausch |
 | GET | `/api/chat/status` | Status des Twitch-Chat-Bots (verbunden, gesendete Nachrichten, Befehle, Fehler) |
@@ -238,7 +240,7 @@ git push -u origin ki-bearbeitung
 
 1. **Stream-Key:** Im [Twitch Dashboard → Settings → Stream](https://dashboard.twitch.tv/settings/stream) den Primary Stream Key kopieren und in Render als `TWITCH_STREAM_KEY` eintragen. Kein `rtmp://` davor, kein `oauth:` – nur der Key.
 2. **Chat-Bot:** Entweder `TWITCH_BOT_USERNAME` + `TWITCH_BOT_OAUTH_TOKEN` (Token mit `chat:read chat:edit`) setzen, oder `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` konfigurieren und im Studio auf **Mit Twitch verbinden** klicken (der Token gilt dann bis zum nächsten Server-Neustart). Fehlt `TWITCH_CHANNEL` oder `TWITCH_BOT_USERNAME`, versucht der Server den Twitch-Login des Tokens über die Helix-API zu ermitteln. Verbindungsfehler, fehlende Scopes und der Token-Status werden im Studio unter **Twitch → Chat-Bot** angezeigt. Für dauerhaften Betrieb ist ein eigener Bot-Token als Umgebungsvariable empfohlen.
-3. **Song-Audio im Stream:** Der Server nutzt `yt-dlp` und FFmpeg, um den aktuell spielenden Song als PCM in die RTMP-Pipeline einzuspeisen. Das Docker-Image bringt beide Werkzeuge mit; lokal müssen `ffmpeg` und `yt-dlp` im `PATH` liegen. Der Audio-Status (inklusive Fehlermeldung, z. B. wenn ein Video nicht verfügbar ist) erscheint im Studio unter **Twitch → Stream-Audio**.
+3. **Song-Audio im Stream:** Der Server nutzt `yt-dlp` und FFmpeg, um den aktuell spielenden Song als PCM in die RTMP-Pipeline einzuspeisen. Das Docker-Image bringt beide Werkzeuge mit; lokal müssen `ffmpeg` und `yt-dlp` im `PATH` liegen. Im Studio unter **Twitch → Stream-Audio** siehst du, wie viele Stream-Audio-Clients verbunden sind, ob `yt-dlp`/FFmpeg verfügbar sind und welche Fehlermeldung es gibt. Mit **Testton senden** kannst du den Tonweg unabhängig von YouTube prüfen.
 4. **Arena-/Lobby-Links im Chat:** `PUBLIC_URL` setzen, falls die App nicht auf Render läuft; auf Render wird automatisch `RENDER_EXTERNAL_URL` genutzt (auch `/live` oder `/lobby` am Ende werden automatisch als Basis-URL normalisiert). Der Bot postet pro neuer Arena-Runde die Links `PUBLIC_URL/live` (zuschauen) und `PUBLIC_URL/lobby` (mitspielen) und antwortet auf `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`.
 5. **Stream starten/stoppen:** Standardmäßig startet der Stream **nicht** von allein. Im Studio unter **Twitch → Live-Stream** auf Start klicken oder `POST /api/stream/start` aufrufen. Der Supervisor hält die Pipeline dann bis zum Stopp am Laufen und startet sie nach Abstürzen mit Backoff neu. Nur mit `AUTO_STREAM=true` startet der Server die Pipeline zusätzlich beim Boot automatisch. Stoppen:
    ```bash

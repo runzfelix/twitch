@@ -227,6 +227,8 @@ export interface AudioStatus {
   songId?: string
   songTitle?: string
   lastError?: string
+  ytDlpAvailable: boolean
+  ffmpegAvailable: boolean
 }
 
 export interface TwitchChatStatus {

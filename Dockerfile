@@ -12,7 +12,7 @@ ENV NODE_ENV=production PORT=8787
 # Xvfb + Chromium render /live, FFmpeg captures it and publishes to Twitch.
 # Fonts (incl. Noto Color Emoji) keep game symbols readable in the stream.
 # Font packages are optional so a missing package can never break the deploy.
-RUN apk add --no-cache ffmpeg chromium xvfb yt-dlp \
+RUN apk add --no-cache ffmpeg chromium xvfb yt-dlp ca-certificates \
   && (apk add --no-cache font-noto-emoji || true) \
   && (apk add --no-cache font-dejavu || apk add --no-cache font-liberation || true)
 COPY package*.json ./

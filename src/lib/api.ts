@@ -139,6 +139,7 @@ export const api = {
   setLiveScene: (scene: Scene | null) =>
     post<{ scene: Scene | null }>('/api/live/scene', { scene }),
   audioStatus: () => request<AudioStatus>('/api/audio/status'),
+  audioTest: () => post<{ ok: boolean; message: string }>('/api/audio/test', {}),
   twitchStatus: () => request<TwitchStatus>('/api/twitch/status'),
   twitchCallback: (code: string, redirectUri: string) =>
     post<{ authenticated: boolean }>('/api/twitch/callback', { code, redirectUri }),

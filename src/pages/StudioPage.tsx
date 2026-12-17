@@ -379,14 +379,96 @@ function readCrop(settings: SceneSettings) {
   return { x, y, w, h }
 }
 
+function isLikelyIpad() {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}
+
+function normalizeRotation(value: unknown): number {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return 0
+  return ((Math.round(number / 90) * 90) % 360 + 360) % 360
+}
+
+/**
+ * Correction applied to the *incoming* capture before cropping.
+ * iPad Safari often delivers the shared screen rotated 90° clockwise, so the
+ * automatic default rotates it 90° counter-clockwise (270° clockwise).
+ */
+function resolveCaptureRotation(settings: SceneSettings, type: SceneElementType): number {
+  const explicit = settings.orientationFix
+  if (explicit !== undefined && explicit !== null && explicit !== 'auto') {
+    return normalizeRotation(explicit)
+  }
+  return type === 'screen' && isLikelyIpad() ? 270 : 0
+}
+
+function drawCapturedFrame(
+  target: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  settings: SceneSettings,
+  type: SceneElementType,
+  outWidth: number,
+  outHeight: number,
+  scratch: HTMLCanvasElement,
+) {
+  const sourceWidth = video.videoWidth
+  const sourceHeight = video.videoHeight
+  if (sourceWidth <= 0 || sourceHeight <= 0) return false
+
+  const rotation = resolveCaptureRotation(settings, type)
+  let source: CanvasImageSource = video
+  let usableWidth = sourceWidth
+  let usableHeight = sourceHeight
+
+  if (rotation !== 0) {
+    const quarterTurn = rotation === 90 || rotation === 270
+    const rotatedWidth = quarterTurn ? sourceHeight : sourceWidth
+    const rotatedHeight = quarterTurn ? sourceWidth : sourceHeight
+    if (scratch.width !== rotatedWidth) scratch.width = rotatedWidth
+    if (scratch.height !== rotatedHeight) scratch.height = rotatedHeight
+    const scratchContext = scratch.getContext('2d')
+    if (!scratchContext) return false
+    scratchContext.save()
+    scratchContext.setTransform(1, 0, 0, 1, 0, 0)
+    scratchContext.clearRect(0, 0, rotatedWidth, rotatedHeight)
+    if (rotation === 90) {
+      scratchContext.translate(rotatedWidth, 0)
+      scratchContext.rotate(Math.PI / 2)
+    } else if (rotation === 180) {
+      scratchContext.translate(rotatedWidth, rotatedHeight)
+      scratchContext.rotate(Math.PI)
+    } else {
+      scratchContext.translate(0, rotatedHeight)
+      scratchContext.rotate(-Math.PI / 2)
+    }
+    scratchContext.drawImage(video, 0, 0)
+    scratchContext.restore()
+    source = scratch
+    usableWidth = rotatedWidth
+    usableHeight = rotatedHeight
+  }
+
+  const crop = readCrop(settings)
+  const sx = (usableWidth * crop.x) / 100
+  const sy = (usableHeight * crop.y) / 100
+  const sw = Math.max(1, (usableWidth * crop.w) / 100)
+  const sh = Math.max(1, (usableHeight * crop.h) / 100)
+  target.drawImage(source, sx, sy, sw, sh, 0, 0, outWidth, outHeight)
+  return true
+}
+
 function CroppedStreamPreview({
   stream,
   settings,
   aspect,
+  type,
 }: {
   stream: MediaStream
   settings: SceneSettings
   aspect: number
+  type: SceneElementType
 }) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null)
   const settingsRef = useRef(settings)
@@ -403,20 +485,14 @@ function CroppedStreamPreview({
     video.muted = true
     video.playsInline = true
     void video.play().catch(() => undefined)
+    const scratch = document.createElement('canvas')
     const width = 640
     const height = Math.round(clamp(width / Math.max(0.2, aspect), 120, 720))
     canvas.width = width
     canvas.height = height
     let frame = 0
     const draw = () => {
-      if (video.videoWidth > 0 && video.videoHeight > 0) {
-        const crop = readCrop(settingsRef.current)
-        const sx = (video.videoWidth * crop.x) / 100
-        const sy = (video.videoHeight * crop.y) / 100
-        const sw = Math.max(1, (video.videoWidth * crop.w) / 100)
-        const sh = Math.max(1, (video.videoHeight * crop.h) / 100)
-        context.drawImage(video, sx, sy, sw, sh, 0, 0, width, height)
-      }
+      drawCapturedFrame(context, video, settingsRef.current, type, width, height, scratch)
       frame = requestAnimationFrame(draw)
     }
     frame = requestAnimationFrame(draw)
@@ -425,7 +501,7 @@ function CroppedStreamPreview({
       video.pause()
       video.srcObject = null
     }
-  }, [stream, aspect])
+  }, [stream, aspect, type])
   return <canvas ref={canvasRef} className="source-media source-canvas" />
 }
 
@@ -448,6 +524,7 @@ function useStreamFramePublisher(
     video.playsInline = true
     void video.play().catch(() => undefined)
     const canvas = document.createElement('canvas')
+    const scratch = document.createElement('canvas')
     const send = () => {
       if (video.videoWidth <= 0 || video.videoHeight <= 0) return
       const current = sceneRef.current
@@ -464,12 +541,15 @@ function useStreamFramePublisher(
         }
         const context = canvas.getContext('2d')
         if (!context) continue
-        const crop = readCrop(element.settings)
-        const sx = (video.videoWidth * crop.x) / 100
-        const sy = (video.videoHeight * crop.y) / 100
-        const sw = Math.max(1, (video.videoWidth * crop.w) / 100)
-        const sh = Math.max(1, (video.videoHeight * crop.h) / 100)
-        context.drawImage(video, sx, sy, sw, sh, 0, 0, outWidth, outHeight)
+        drawCapturedFrame(
+          context,
+          video,
+          element.settings,
+          element.type,
+          outWidth,
+          outHeight,
+          scratch,
+        )
         try {
           sendFrame(element.id, canvas.toDataURL('image/jpeg', 0.72))
         } catch {
@@ -521,6 +601,7 @@ function SourceContent({
         stream={cameraStream}
         settings={settings}
         aspect={element.w / element.h}
+        type={element.type}
       />
     ) : (
       <div className="source-placeholder">
@@ -535,6 +616,7 @@ function SourceContent({
         stream={screenStream}
         settings={settings}
         aspect={element.w / element.h}
+        type={element.type}
       />
     ) : (
       <div className="source-placeholder">
@@ -769,6 +851,8 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   const [streamBusy, setStreamBusy] = useState(false)
   const [streamError, setStreamError] = useState('')
   const [audioStatus, setAudioStatus] = useState<AudioStatus | null>(null)
+  const [audioTestBusy, setAudioTestBusy] = useState(false)
+  const [audioMessage, setAudioMessage] = useState('')
   const [liveBusy, setLiveBusy] = useState(false)
 
   const activeScene = useMemo(
@@ -905,6 +989,20 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
       setStreamError(message)
     } finally {
       setStreamBusy(false)
+    }
+  }
+
+  const handleAudioTest = async () => {
+    setAudioTestBusy(true)
+    setAudioMessage('')
+    try {
+      const result = await api.audioTest()
+      setAudioMessage(result.message)
+      setAudioStatus(await api.audioStatus())
+    } catch (error) {
+      setAudioMessage(errorMessage(error))
+    } finally {
+      setAudioTestBusy(false)
     }
   }
 
@@ -1381,6 +1479,14 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   const twitchLoginUrl = `${API_BASE}/api/twitch/login?redirect_uri=${encodeURIComponent(twitchRedirectUri)}`
   const isActiveSceneLive = Boolean(activeScene && studio.liveScene?.id === activeScene.id)
   const selectedCrop = selectedElement ? readCrop(selectedElement.settings) : null
+  const selectedOrientation =
+    selectedElement?.settings.orientationFix === undefined ||
+    selectedElement.settings.orientationFix === null ||
+    selectedElement.settings.orientationFix === 'auto'
+      ? 'auto'
+      : String(normalizeRotation(selectedElement.settings.orientationFix))
+  const automaticOrientation =
+    selectedElement?.type === 'screen' && isLikelyIpad() ? 270 : 0
 
   const updateSelectedCrop = (
     patch: Partial<Pick<SceneSettings, 'cropX' | 'cropY' | 'cropW' | 'cropH'>>,
@@ -1865,9 +1971,34 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                   {audioStatus?.state === 'playing' && audioStatus.songTitle && (
                     <p className="muted small">Song im Stream: {audioStatus.songTitle}</p>
                   )}
+                  {audioStatus && (
+                    <p className="muted small">
+                      Audio-Clients: {audioStatus.clients} · yt-dlp:{' '}
+                      {audioStatus.ytDlpAvailable ? 'bereit' : 'fehlt'} · FFmpeg:{' '}
+                      {audioStatus.ffmpegAvailable ? 'bereit' : 'fehlt'}
+                    </p>
+                  )}
                   {audioStatus?.lastError && (
                     <p className="form-error small">{audioStatus.lastError}</p>
                   )}
+                  {audioStatus && audioStatus.clients === 0 && (
+                    <p className="muted small">
+                      Der Stream ist noch nicht mit der Audio-Bridge verbunden. Starte den
+                      Stream, damit Musik bei Twitch hörbar wird.
+                    </p>
+                  )}
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={audioTestBusy || !audioStatus?.clients}
+                      onClick={() => void handleAudioTest()}
+                      title="Kurzen Testton in den Stream senden"
+                    >
+                      {audioTestBusy ? 'Sende Testton…' : 'Testton senden'}
+                    </button>
+                  </div>
+                  {audioMessage && <p className="muted small">{audioMessage}</p>}
                   <div className="twitch-status">
                     <strong>Chat-Bot</strong>
                     <span
@@ -2144,6 +2275,39 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                     <option value="wave">Welle</option>
                   </select>
                 </label>
+              )}
+              {(selectedElement.type === 'camera' || selectedElement.type === 'screen') && (
+                <>
+                  <label className="field">
+                    <span>Ausrichtung ausgleichen</span>
+                    <select
+                      value={selectedOrientation}
+                      onChange={(event) =>
+                        patchSettings(selectedElement, {
+                          orientationFix:
+                            event.target.value === 'auto'
+                              ? undefined
+                              : Number(event.target.value),
+                        })
+                      }
+                    >
+                      <option value="auto">
+                        Automatisch (
+                        {automaticOrientation === 270 ? 'iPad: 90° links' : '0°'}
+                        )
+                      </option>
+                      <option value="0">0° – unverändert</option>
+                      <option value="270">90° links drehen</option>
+                      <option value="90">90° rechts drehen</option>
+                      <option value="180">180° drehen</option>
+                    </select>
+                  </label>
+                  <p className="muted small">
+                    iPad-Safari liefert den geteilten Bildschirm oft um 90° nach rechts
+                    gedreht. „Automatisch“ gleicht das auf dem iPad aus; die Einstellung
+                    wirkt vor dem Zuschneiden.
+                  </p>
+                </>
               )}
               {(selectedElement.type === 'camera' || selectedElement.type === 'screen') &&
                 selectedCrop && (

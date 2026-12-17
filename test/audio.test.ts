@@ -77,6 +77,10 @@ exit 0
     assert.equal(finished, song.id)
     assert.equal(service.getStatus().songId, song.id)
     assert.equal(service.getStatus().state, 'idle')
+    assert.equal(service.getStatus().ytDlpAvailable, true)
+    assert.equal(service.getStatus().ffmpegAvailable, true)
+    const tone = service.playTestTone(1)
+    assert.equal(tone.ok, true)
   } finally {
     client.destroy()
     service.close()

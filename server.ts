@@ -348,7 +348,9 @@ async function resolveTwitchLogin(token: string | undefined): Promise<string> {
 audioService = new AudioService({
   getCurrentSong: () => state.musicQueue.find((song) => song.status === 'playing') ?? null,
   onSongFinished: (songId) => {
-    void finishSong(songId)
+    void finishSong(songId).catch((error) => {
+      console.warn('[audio] Queue konnte nach Songende nicht aktualisiert werden:', error instanceof Error ? error.message : error)
+    })
   },
 })
 await audioService.start()
@@ -764,8 +766,19 @@ app.get('/api/audio/status', (_req, res) => {
       available: false,
       clients: 0,
       state: 'idle',
+      ytDlpAvailable: false,
+      ffmpegAvailable: false,
     },
   )
+})
+
+app.post('/api/audio/test', (_req, res) => {
+  const result = audioService?.playTestTone(2) ?? {
+    ok: false,
+    message: 'Audio-Service ist nicht verfügbar.',
+  }
+  if (!result.ok) return res.status(409).json({ error: 'audio_test_unavailable', message: result.message })
+  res.json(result)
 })
 
 app.get('/api/chat/status', (_req, res) => {

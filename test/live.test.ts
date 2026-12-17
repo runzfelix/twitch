@@ -219,6 +219,11 @@ test('stream audio bridge reports availability without secrets', async () => {
   assert.equal(audio.body.available, true)
   assert.match(audio.body.url ?? '', /^tcp:\/\/127\.0\.0\.1:\d+$/)
   assert.equal(audio.body.state, 'idle')
+  assert.equal(typeof audio.body.ytDlpAvailable, 'boolean')
+  assert.equal(typeof audio.body.ffmpegAvailable, 'boolean')
+  const testTone = await api('/api/audio/test', { method: 'POST', body: '{}' })
+  assert.equal(testTone.status, 409)
+  assert.equal(testTone.body.error, 'audio_test_unavailable')
 })
 
 test('live scenes and cropped screen frames are broadcast to /live', async () => {

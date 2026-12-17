@@ -70,6 +70,8 @@ export class AudioService {
   private readonly onSongFinished?: (songId: string) => void
   private readonly ytDlpBin: string
   private readonly ffmpegBin: string
+  private ytDlpPath: string | null
+  private ffmpegPath: string | null
   private readonly sampleRate: number
   private readonly channels: number
   private readonly log: (message: string) => void
@@ -85,6 +87,7 @@ export class AudioService {
   private desiredSong: Song | null = null
   private desiredSongId: string | null = null
   private failedSongId: string | null = null
+  private failedAt = 0
   private completedSongId: string | null = null
   private generation = 0
   private state: AudioStatus['state'] = 'idle'
@@ -95,6 +98,8 @@ export class AudioService {
     this.onSongFinished = options.onSongFinished
     this.ytDlpBin = options.ytDlpBin || process.env.YTDLP_BIN || 'yt-dlp'
     this.ffmpegBin = options.ffmpegBin || process.env.AUDIO_FFMPEG_BIN || process.env.FFMPEG_BIN || 'ffmpeg'
+    this.ytDlpPath = findOnPath(this.ytDlpBin) ?? findOnPath('yt-dlp') ?? findOnPath('youtube-dl')
+    this.ffmpegPath = findOnPath(this.ffmpegBin) ?? findOnPath('ffmpeg')
     this.sampleRate = Math.max(8000, Math.min(96000, Math.round(options.sampleRate ?? 44100)))
     this.channels = Math.max(1, Math.min(2, Math.round(options.channels ?? 2)))
     this.log = options.log ?? ((message) => console.log(`[audio] ${message}`))
@@ -108,10 +113,90 @@ export class AudioService {
 
   retry() {
     this.failedSongId = null
+    this.failedAt = 0
     this.completedSongId = null
     this.lastError = undefined
     this.state = this.desiredSong ? 'resolving' : 'idle'
     this.sync()
+  }
+
+  playTestTone(durationSeconds = 2): { ok: boolean; message: string } {
+    const ffmpeg = this.ffmpegPath ?? findOnPath(this.ffmpegBin) ?? findOnPath('ffmpeg')
+    if (!ffmpeg) {
+      this.lastError = 'FFmpeg fehlt – Testton kann nicht erzeugt werden.'
+      return { ok: false, message: this.lastError }
+    }
+    this.ffmpegPath = ffmpeg
+    if (this.clients.size === 0) {
+      return {
+        ok: false,
+        message: 'Kein Stream-Audio-Client verbunden – bitte zuerst den Stream starten.',
+      }
+    }
+    if (this.decoder || this.resolver) {
+      return { ok: false, message: 'Audio ist gerade beschäftigt – bitte kurz warten.' }
+    }
+    const duration = Math.max(1, Math.min(10, Math.round(durationSeconds)))
+    this.stopSilence()
+    const generation = this.generation
+    this.state = 'playing'
+    this.lastError = undefined
+    const tone = spawn(
+      ffmpeg,
+      [
+        '-hide_banner',
+        '-loglevel',
+        'warning',
+        '-nostdin',
+        '-re',
+        '-f',
+        'lavfi',
+        '-i',
+        `sine=frequency=660:sample_rate=${this.sampleRate}:duration=${duration}`,
+        '-f',
+        's16le',
+        '-acodec',
+        'pcm_s16le',
+        '-ar',
+        String(this.sampleRate),
+        '-ac',
+        String(this.channels),
+        'pipe:1',
+      ],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+    this.decoder = tone
+    let stderr = ''
+    tone.stdout?.on('data', (chunk: Buffer) => {
+      if (generation !== this.generation) return
+      this.writeToClients(chunk)
+    })
+    tone.stderr?.on('data', (chunk) => {
+      stderr = `${stderr}${String(chunk)}`.slice(-500)
+    })
+    tone.once('error', (error) => {
+      if (generation !== this.generation) return
+      this.decoder = null
+      this.lastError = `Testton: ${error.message}`
+      this.state = 'error'
+      this.startSilence()
+    })
+    tone.once('close', (code, signal) => {
+      if (generation !== this.generation) return
+      this.decoder = null
+      if (code === 0) {
+        this.state = 'idle'
+        this.lastError = undefined
+      } else {
+        const detail = stderr.trim().split(/\r?\n/).filter(Boolean).at(-1)
+        this.lastError = `Testton fehlgeschlagen (${code ?? signal ?? 'unbekannt'})${
+          detail ? `: ${detail}` : ''
+        }`
+        this.state = 'error'
+      }
+      this.startSilence()
+    })
+    return { ok: true, message: `Testton (${duration}s) wird in den Stream gesendet.` }
   }
 
   getStatus(): AudioStatus {
@@ -123,6 +208,8 @@ export class AudioService {
       songId: this.desiredSong?.id,
       songTitle: this.desiredSong?.title,
       lastError: this.lastError,
+      ytDlpAvailable: Boolean(this.ytDlpPath),
+      ffmpegAvailable: Boolean(this.ffmpegPath),
     }
   }
 
@@ -185,6 +272,7 @@ export class AudioService {
       this.desiredSong = next
       this.desiredSongId = nextId
       this.failedSongId = null
+      this.failedAt = 0
       this.completedSongId = null
       this.lastError = undefined
       this.resetPlayback()
@@ -205,9 +293,18 @@ export class AudioService {
       this.startSilence()
       return
     }
-    if (this.completedSongId === song.id || this.failedSongId === song.id) {
+    if (this.completedSongId === song.id) {
       this.startSilence()
       return
+    }
+    if (this.failedSongId === song.id) {
+      if (Date.now() - this.failedAt < 20_000) {
+        this.startSilence()
+        return
+      }
+      // Transient yt-dlp/network errors get another chance while the song is current.
+      this.failedSongId = null
+      this.failedAt = 0
     }
     if (!this.resolver && !this.decoder) {
       void this.resolveAndPlay(song)
@@ -217,19 +314,18 @@ export class AudioService {
   private async resolveAndPlay(song: Song) {
     this.resetPlayback()
     const generation = this.generation
-    const ytdlp =
-      findOnPath(this.ytDlpBin) ??
-      findOnPath('yt-dlp') ??
-      findOnPath('youtube-dl')
+    const ytdlp = this.ytDlpPath ?? findOnPath(this.ytDlpBin) ?? findOnPath('yt-dlp') ?? findOnPath('youtube-dl')
     if (!ytdlp) {
       this.fail(generation, 'yt-dlp fehlt – Songaudio kann nicht geladen werden.')
       return
     }
-    const ffmpeg = findOnPath(this.ffmpegBin) ?? findOnPath('ffmpeg')
+    this.ytDlpPath = ytdlp
+    const ffmpeg = this.ffmpegPath ?? findOnPath(this.ffmpegBin) ?? findOnPath('ffmpeg')
     if (!ffmpeg) {
       this.fail(generation, 'FFmpeg fehlt – Songaudio kann nicht dekodiert werden.')
       return
     }
+    this.ffmpegPath = ffmpeg
 
     this.state = 'resolving'
     this.lastError = undefined
@@ -253,6 +349,10 @@ export class AudioService {
         '--no-playlist',
         '--no-warnings',
         '--no-progress',
+        '--socket-timeout',
+        '20',
+        '--retries',
+        '3',
         '-o',
         path.join(tempDir, 'audio.%(ext)s'),
         song.url,
@@ -407,6 +507,7 @@ export class AudioService {
     if (generation !== this.generation) return
     this.lastError = message
     this.failedSongId = this.desiredSong?.id ?? null
+    this.failedAt = Date.now()
     this.resetPlayback()
     this.state = 'error'
     this.log(message)
