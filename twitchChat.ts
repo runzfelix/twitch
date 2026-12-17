@@ -31,6 +31,7 @@ export interface TwitchChatBotOptions {
     url: string
     requestedBy: string
   }) => Promise<{ ok: boolean; message: string }>
+  onMessage?: (message: { name: string; text: string }) => void
   getQueueSummary?: () => QueueSummary
   onReady?: () => void
   onStatusChange?: (status: TwitchChatStatus) => void
@@ -136,6 +137,7 @@ export class TwitchChatBot {
   private readonly publicUrl: string
   private readonly minSendIntervalMs: number
   private readonly onSongRequest?: TwitchChatBotOptions['onSongRequest']
+  private readonly onMessage?: TwitchChatBotOptions['onMessage']
   private readonly getQueueSummary?: TwitchChatBotOptions['getQueueSummary']
   private readonly onReady?: TwitchChatBotOptions['onReady']
   private readonly onStatusChange?: TwitchChatBotOptions['onStatusChange']
@@ -161,6 +163,7 @@ export class TwitchChatBot {
     this.publicUrl = (options.publicUrl ?? '').trim().replace(/\/+$/, '')
     this.minSendIntervalMs = Math.max(500, options.minSendIntervalMs ?? 1200)
     this.onSongRequest = options.onSongRequest
+    this.onMessage = options.onMessage
     this.getQueueSummary = options.getQueueSummary
     this.onReady = options.onReady
     this.onStatusChange = options.onStatusChange
@@ -189,12 +192,17 @@ export class TwitchChatBot {
   }
 
   setCredentials(input: { channel?: string; username?: string; token?: string }) {
+    const previousChannel = this.channel
     const previousUser = this.username
     const previousToken = this.token
     if (input.channel !== undefined) this.channel = normalizeChannel(input.channel)
     if (input.username !== undefined) this.username = normalizeChannel(input.username)
     if (input.token !== undefined) this.token = normalizeTwitchToken(input.token)
-    if (this.username !== previousUser || this.token !== previousToken) {
+    if (
+      this.channel !== previousChannel ||
+      this.username !== previousUser ||
+      this.token !== previousToken
+    ) {
       this.disconnectSocket()
       if (this.wanted || this.configured) {
         this.wanted = true
@@ -366,6 +374,14 @@ export class TwitchChatBot {
     const login = (message.tags.login || message.nick || '').toLowerCase()
     if (login === this.username.toLowerCase()) return
     const displayName = message.tags['display-name'] || message.nick || login || 'Chatter'
+    const text = message.trailing.trim()
+    if (text) {
+      try {
+        this.onMessage?.({ name: displayName, text })
+      } catch {
+        // chat overlay listener must never break command handling
+      }
+    }
     const command = parseChatCommand(message.trailing)
     if (!command) return
     void this.handleCommand(command, displayName)

@@ -295,9 +295,20 @@ test('music queue validates YouTube URLs and supports play/delete', async () => 
     }),
   })
   assert.equal(queued.status, 201)
-  assert.equal(queued.body.status, 'queued')
+  assert.equal(queued.body.status, 'playing')
 
-  const played = await api(`/api/music/${queued.body.id}/play`, {
+  const second = await api('/api/music', {
+    method: 'POST',
+    body: JSON.stringify({
+      url: 'https://youtu.be/abcdefghijk',
+      title: 'Second Song',
+      requestedBy: 'Bob',
+    }),
+  })
+  assert.equal(second.status, 201)
+  assert.equal(second.body.status, 'queued')
+
+  const played = await api(`/api/music/${second.body.id}/play`, {
     method: 'POST',
     body: '{}',
   })
@@ -306,10 +317,15 @@ test('music queue validates YouTube URLs and supports play/delete', async () => 
 
   const state = await api('/api/state')
   assert.equal(
-    state.body.musicQueue.find((song: { id: string }) => song.id === queued.body.id).status,
+    state.body.musicQueue.find((song: { id: string }) => song.id === second.body.id).status,
     'playing',
   )
+  assert.equal(
+    state.body.musicQueue.find((song: { id: string }) => song.id === queued.body.id).status,
+    'queued',
+  )
   assert.equal((await api(`/api/music/${queued.body.id}`, { method: 'DELETE' })).status, 204)
+  assert.equal((await api(`/api/music/${second.body.id}`, { method: 'DELETE' })).status, 204)
 })
 
 test('scene CRUD validates payloads', async () => {

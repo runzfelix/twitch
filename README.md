@@ -6,15 +6,20 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 
 ### Studio (`/`)
 - OBS-artiger Workspace mit Szenenliste, Quellenliste, 16:9-Bühne und Eigenschaften-Panel
-- Szenen-CRUD, Umbenennen, Sortieren, Duplizieren und Löschen
+- Szenen-CRUD, Umbenennen, Sortieren, Duplizieren und Löschen (lokal und in der Cloud)
+- Undo/Redo für Szenen- und Quelländerungen (Strg+Z / Strg+Shift+Z bzw. Strg+Y)
+- Aktive Szene per Knopfdruck live in den Stream senden; Änderungen an der Live-Szene werden automatisch nachgezogen
+- Eingebettete Stream-Vorschau (`/live?preview=1`) direkt im Studio
 - Standard-Szene „Live Arena (OBS)“ als 1280×720-Browserquelle auf `/live`; weitere Szenen für Kamera, Chat, Musik und Lobby
 - Quellen: Kamera, Mikrofon, Bildschirm, Chat, Timer, Musik-Visualizer, Text, Video, Bild und Browser
+- Bildschirm- und Kameraquellen sind prozentual zuschneidbar (`cropX`, `cropY`, `cropW`, `cropH`); mehrere Bildschirm-Quellen können verschiedene Ausschnitte gleichzeitig im Stream verteilen
+- Bildschirm-/Kamera-Frames werden aus dem Studio per Socket.IO an den Server gesendet und im Live-Kompositor dargestellt
 - Drag & Drop, Resize und Rotation per Maus oder Touch, Pfeiltasten-Nudging und Entf-Shortcut
 - Ebenen-Management (Vordergrund/Hintergrund), Sperren, Sichtbarkeit, Deckkraft und Rotation
 - Szenen werden lokal im `localStorage` gespeichert und können über die API in Turso/Server gespeichert und geladen werden
 - Medien-Mixer: Kamera, Bildschirmfreigabe und Mikrofon mit Geräteauswahl, Fehlerbehandlung und RMS-Pegelanzeige
-- Musik-Queue mit YouTube-URL-Prüfung und Visualizer-Presets (Balken, Kreis, Welle)
-- Twitch-Status und OAuth-Login/Callback-Flow (Konfiguration über Server-Umgebungsvariablen)
+- Musik-Queue mit YouTube-URL-Prüfung, serverseitiger Audiowiedergabe im Stream und Visualizer-Presets (Balken, Kreis, Welle)
+- Twitch-Status, Chat-Bot-Diagnose (`lastError`, Verbindung, Befehlszähler) und OAuth-Login/Callback-Flow (Konfiguration über Server-Umgebungsvariablen)
 
 ### Lobby (`/lobby`)
 - Spieler-Join mit lokal gespeicherter Identität, Auto-Rejoin, Heartbeats und Inaktivitätsstatus
@@ -34,11 +39,14 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 - Keine Chart-Libraries: Visualisierungen und Spielbretter nutzen SVG/CSS
 
 ### Immer-live-Bühne (`/live`, auch `/arena`)
+- Server-autonomer Szenen-Kompositor: Ist eine Studio-Szene live geschaltet, rendert `/live` deren Quellen (Bildschirm-/Kamera-Frames, Visualizer, Chat-Overlay, Text, Timer, Bilder, Videos und Browserquellen); ohne aktive Szene läuft die autonome Arena-Show
+- Live-Schaltung und Bearbeitung der aktiven Szene laufen in Echtzeit über Socket.IO (`scene:live`, `studio:screen-frame`, `screen:frame`, `screen:frames`)
 - Server-autonome Arena: Bot-gegen-Bot-Matches laufen dauerhaft auf dem Server weiter, auch wenn kein Browser, Tab oder Socket verbunden ist
 - Automatischer Rundlauf durch alle 50 Spiele mit eigenem Erscheinungsbild pro Spiel: 50 eindeutige Farbpaletten, Szenennamen und animierte Hintergrundmuster (Grid, Ringe, Balken, Wellen, Sterne, Orbit, Diamanten, Dreiecke, Regen, Tunnel)
 - Großer Live-Visualizer als Fullscreen-Canvas, Spielbrett in Echtzeit, Arena-Legende, letzte Matches und Vorschau der nächsten Spiele
 - Reconnect-fähige Socket.IO-Verbindung inklusive HTTP-Fallback, damit die Szene nach Verbindungsabbrüchen automatisch weiterläuft
 - Direkt als OBS-Browserquelle nutzbar: `https://<dein-service>.onrender.com/live` (1280×720 oder 1920×1080, Browserquelle auf 100 %)
+- Song-Audio wird serverseitig über `yt-dlp` + FFmpeg als PCM bereitgestellt und in die RTMP-Pipeline eingespeist; nach dem Songende rückt die Queue automatisch weiter
 
 ### Backend
 - REST-API mit Zod-Validierung für alle Eingaben
@@ -46,15 +54,17 @@ Browser-basiertes Streaming-Studio und Arena-Lobby im OBS-Stil mit 50 vollständ
 - Rate-Limiting, Security-Header, CORS, begrenzte Body-Größe, JSON-404/Error-Handler und Graceful Shutdown
 - Speicherbegrenzung für Dauerbetrieb: alte abgeschlossene Matches, Musikwünsche und Herausforderungen werden automatisch aufgeräumt (konfigurierbar über `MAX_*`-Variablen)
 - Turso-Persistenz, sobald `TURSO_DATABASE_URL` gesetzt ist, inklusive Schema-Erstellung und Laden des Zustands beim Start; sonst In-Memory-Betrieb
-- Health-Endpunkt `/api/health` inklusive Arena-Status; separater Arena-Snapshot unter `/api/arena`
-- Twitch-Chat-Bot über TLS-IRC: verbindet sich automatisch neu, sendet Rundenankündigungen mit Arena- und Lobby-Link und beantwortet `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`
+- Health-Endpunkt `/api/health` inklusive Arena-, Stream- und Audio-Status; separater Arena-Snapshot unter `/api/arena`
+- Twitch-Chat-Bot über TLS-IRC: verbindet sich automatisch neu, sendet Rundenankündigungen mit Arena- und Lobby-Link und beantwortet `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`; eingehende Chatnachrichten werden für Chat-Overlays an die App weitergeleitet, Fehler und Verbindungsstatus sind im Studio sichtbar
 - Server-seitiger Twitch-RTMP-Streamer: startet Xvfb + Chromium-Kiosk auf `/live` + FFmpeg und published dauerhaft an Twitch, inklusive Supervisor mit Auto-Restart und Status-Endpunkten
+- Serverseitige Audio-Bridge: `yt-dlp` löst YouTube-Wünsche auf, FFmpeg dekodiert zu PCM auf einem lokalen TCP-Audiostream, der als Tonquelle der RTMP-Pipeline dient (Stille-Fallback, Fehlerdiagnose, Auto-Advance)
 
 ## Voraussetzungen
 
 - Node.js 22+
 - npm
 - Git (für den Push zu GitHub)
+- Für Server-Streaming: `ffmpeg`, `xvfb`/`Xvfb`, `chromium` und `yt-dlp` im `PATH` (im Docker-Image bereits enthalten)
 
 ## Lokal starten
 
@@ -115,7 +125,7 @@ Siehe `.env.example`:
 - `TWITCH_RTMP_URL` (Standard `rtmp://live.twitch.tv/app`)
 - `TWITCH_BOT_USERNAME`, `TWITCH_BOT_OAUTH_TOKEN` (Chat-Bot; Token auch als `TWITCH_BOT_TOKEN` oder `TWITCH_ACCESS_TOKEN`, Präfix `oauth:` optional)
 - `AUTO_STREAM` (Standard `false`; nur mit `true` startet der RTMP-Stream beim Boot automatisch, sobald `TWITCH_STREAM_KEY` und die Werkzeuge vorhanden sind), `STREAM_PAGE_URL`, `STREAM_WIDTH` (`1280`), `STREAM_HEIGHT` (`720`), `STREAM_FPS` (`30`), `STREAM_BITRATE` (`3500k`), `STREAM_PRESET` (`veryfast`), `STREAM_DISPLAY` (`:99`)
-- `FFMPEG_BIN`, `XVFB_BIN`, `CHROMIUM_BIN` (optional; überschreiben die automatische Tool-Suche im `PATH`)
+- `FFMPEG_BIN`, `YTDLP_BIN`, `XVFB_BIN`, `CHROMIUM_BIN` (optional; überschreiben die automatische Tool-Suche im `PATH`; das Docker-Image installiert `ffmpeg`, `yt-dlp`, `chromium` und `xvfb`)
 - `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN`
 
 Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
@@ -135,9 +145,11 @@ Twitch- und Datenbank-Secrets niemals mit `VITE_` prefixen.
 | POST | `/api/matches/:id/result` | Manuelles Ergebnis melden (Fallback) + Elo |
 | GET/POST/DELETE | `/api/music`, `/api/music/:id`, `/api/music/:id/play` | Musik-Queue |
 | GET/POST/DELETE | `/api/scenes`, `/api/scenes/:id` | Szenen-Persistenz |
+| GET/POST | `/api/live/scene` | Aktive Live-Szene lesen/setzen (leer = Arena-Show) |
+| GET | `/api/audio/status` | Status der serverseitigen Song-Audio-Bridge |
 | GET | `/api/twitch/status`, `/api/twitch/login` | Twitch-Status/OAuth-Start (inkl. Chat- und Stream-Status) |
 | POST | `/api/twitch/callback` | Twitch-Authorization-Code-Austausch |
-| GET | `/api/chat/status` | Status des Twitch-Chat-Bots (verbunden, gesendete Nachrichten, Befehle) |
+| GET | `/api/chat/status` | Status des Twitch-Chat-Bots (verbunden, gesendete Nachrichten, Befehle, Fehler) |
 | GET | `/api/stream/status` | Status des RTMP-Streamers (live, Auflösung, Restarts, Fehler) |
 | POST | `/api/stream/start`, `/api/stream/stop` | Server-Stream starten/stoppen (optional `ADMIN_TOKEN`) |
 
@@ -182,7 +194,7 @@ git push -u origin ki-bearbeitung
 4. Render liest `render.yaml` und legt den **Docker**-Service `twitch-studio` an. Klicke auf **Apply**.
 5. Wähle den Instance-Typ **Standard** (2 GB RAM / 1 CPU). **Starter mit 512 MB ist für Chromium + Xvfb + FFmpeg + Node zu knapp** und kann beim Streamen abstürzen.
 6. Beim Anlegen fragt Render nach den Secrets (`TWITCH_STREAM_KEY`, `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME`, `TWITCH_BOT_OAUTH_TOKEN`, optional `ADMIN_TOKEN`). Diese können auch später im Dashboard unter **Environment** eingetragen werden.
-7. Render baut das mitgelieferte `Dockerfile` (Node-Build + Laufzeit mit `ffmpeg`, `chromium`, `xvfb` und Fonts) und startet den Server mit `npm start`. Warte, bis der Status **Live** ist (erster Build ca. 3–8 Minuten wegen der Alpine-Pakete).
+7. Render baut das mitgelieferte `Dockerfile` (Node-Build + Laufzeit mit `ffmpeg`, `yt-dlp`, `chromium`, `xvfb` und Fonts) und startet den Server mit `npm start`. Warte, bis der Status **Live** ist (erster Build ca. 3–8 Minuten wegen der Alpine-Pakete).
 8. Öffne `https://<service-name>.onrender.com`. Prüfe:
    - `/api/health` liefert `ok: true` sowie den Stream-/Chat-Status.
    - `/api/stream/status` zeigt bei gesetztem `TWITCH_STREAM_KEY` `live: true` und `state: "live"` (bei fehlenden Tools `state: "unavailable"`).
@@ -225,9 +237,10 @@ git push -u origin ki-bearbeitung
 ### 2.1 Twitch-Stream und Chat-Bot einrichten
 
 1. **Stream-Key:** Im [Twitch Dashboard → Settings → Stream](https://dashboard.twitch.tv/settings/stream) den Primary Stream Key kopieren und in Render als `TWITCH_STREAM_KEY` eintragen. Kein `rtmp://` davor, kein `oauth:` – nur der Key.
-2. **Chat-Bot:** Entweder `TWITCH_BOT_USERNAME` + `TWITCH_BOT_OAUTH_TOKEN` (Token mit `chat:read chat:edit`) setzen, oder `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` konfigurieren, im Studio auf **Mit Twitch verbinden** klicken und den OAuth-Callback abwarten (der Token gilt dann bis zum nächsten Server-Neustart). Für dauerhaften Betrieb ist ein eigener Bot-Token als Umgebungsvariable empfohlen.
-3. **Arena-/Lobby-Links im Chat:** `PUBLIC_URL` setzen, falls die App nicht auf Render läuft; auf Render wird automatisch `RENDER_EXTERNAL_URL` genutzt (auch `/live` oder `/lobby` am Ende werden automatisch als Basis-URL normalisiert). Der Bot postet pro neuer Arena-Runde die Links `PUBLIC_URL/live` (zuschauen) und `PUBLIC_URL/lobby` (mitspielen) und antwortet auf `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`.
-4. **Stream starten/stoppen:** Standardmäßig startet der Stream **nicht** von allein. Im Studio unter **Twitch → Live-Stream** auf Start klicken oder `POST /api/stream/start` aufrufen. Der Supervisor hält die Pipeline dann bis zum Stopp am Laufen und startet sie nach Abstürzen mit Backoff neu. Nur mit `AUTO_STREAM=true` startet der Server die Pipeline zusätzlich beim Boot automatisch. Stoppen:
+2. **Chat-Bot:** Entweder `TWITCH_BOT_USERNAME` + `TWITCH_BOT_OAUTH_TOKEN` (Token mit `chat:read chat:edit`) setzen, oder `TWITCH_CLIENT_ID`/`TWITCH_CLIENT_SECRET` konfigurieren und im Studio auf **Mit Twitch verbinden** klicken (der Token gilt dann bis zum nächsten Server-Neustart). Fehlt `TWITCH_CHANNEL` oder `TWITCH_BOT_USERNAME`, versucht der Server den Twitch-Login des Tokens über die Helix-API zu ermitteln. Verbindungsfehler, fehlende Scopes und der Token-Status werden im Studio unter **Twitch → Chat-Bot** angezeigt. Für dauerhaften Betrieb ist ein eigener Bot-Token als Umgebungsvariable empfohlen.
+3. **Song-Audio im Stream:** Der Server nutzt `yt-dlp` und FFmpeg, um den aktuell spielenden Song als PCM in die RTMP-Pipeline einzuspeisen. Das Docker-Image bringt beide Werkzeuge mit; lokal müssen `ffmpeg` und `yt-dlp` im `PATH` liegen. Der Audio-Status (inklusive Fehlermeldung, z. B. wenn ein Video nicht verfügbar ist) erscheint im Studio unter **Twitch → Stream-Audio**.
+4. **Arena-/Lobby-Links im Chat:** `PUBLIC_URL` setzen, falls die App nicht auf Render läuft; auf Render wird automatisch `RENDER_EXTERNAL_URL` genutzt (auch `/live` oder `/lobby` am Ende werden automatisch als Basis-URL normalisiert). Der Bot postet pro neuer Arena-Runde die Links `PUBLIC_URL/live` (zuschauen) und `PUBLIC_URL/lobby` (mitspielen) und antwortet auf `!sr <YouTube-Link>`, `!queue`, `!arena`, `!lobby` und `!help`.
+5. **Stream starten/stoppen:** Standardmäßig startet der Stream **nicht** von allein. Im Studio unter **Twitch → Live-Stream** auf Start klicken oder `POST /api/stream/start` aufrufen. Der Supervisor hält die Pipeline dann bis zum Stopp am Laufen und startet sie nach Abstürzen mit Backoff neu. Nur mit `AUTO_STREAM=true` startet der Server die Pipeline zusätzlich beim Boot automatisch. Stoppen:
    ```bash
    curl -X POST -H "x-admin-token: $ADMIN_TOKEN" https://<service-name>.onrender.com/api/stream/stop
    curl -X POST -H "x-admin-token: $ADMIN_TOKEN" https://<service-name>.onrender.com/api/stream/start
@@ -249,7 +262,7 @@ docker build -t twitch-studio .
 docker run --rm -p 8787:8787 -e NODE_ENV=production -e TWITCH_STREAM_KEY= twitch-studio
 ```
 
-Danach `http://localhost:8787/api/health`, `/api/stream/status` und `/play` öffnen. Für einen echten lokalen Teststream auf einem Linux-Rechner mit X11/Xvfb können `TWITCH_STREAM_KEY`, `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME` und `TWITCH_BOT_OAUTH_TOKEN` mitgegeben werden. Das Image enthält `server.ts`, `arena.ts`, `streamer.ts`, `twitchChat.ts`, `db.ts`, `elo.ts`, `games.ts`, `src/engine` und `src/types.ts` sowie `ffmpeg`, `chromium`, `xvfb` und Fonts inklusive `font-noto-emoji`.
+Danach `http://localhost:8787/api/health`, `/api/stream/status` und `/play` öffnen. Für einen echten lokalen Teststream auf einem Linux-Rechner mit X11/Xvfb können `TWITCH_STREAM_KEY`, `TWITCH_CHANNEL`, `TWITCH_BOT_USERNAME` und `TWITCH_BOT_OAUTH_TOKEN` mitgegeben werden. Das Image enthält `server.ts`, `arena.ts`, `audio.ts`, `streamer.ts`, `twitchChat.ts`, `db.ts`, `elo.ts`, `games.ts`, `src/engine` und `src/types.ts` sowie `ffmpeg`, `yt-dlp`, `chromium`, `xvfb` und Fonts inklusive `font-noto-emoji`.
 
 ### 5. Deployment prüfen
 

@@ -64,11 +64,13 @@ test('buildRoundAnnouncement builds a compact round message with arena and lobby
 
 test('TwitchChatBot reports status and answers chat commands', async () => {
   const replies: string[] = []
+  const incoming: Array<{ name: string; text: string }> = []
   const bot = new TwitchChatBot({
     channel: '#testchannel',
     username: 'botuser',
     token: 'oauth:test-token',
     publicUrl: 'https://example.test',
+    onMessage: (message) => incoming.push(message),
     onSongRequest: async ({ url, requestedBy }) => ({
       ok: true,
       message: `queued ${url} for ${requestedBy}`,
@@ -121,6 +123,7 @@ test('TwitchChatBot reports status and answers chat commands', async () => {
   assert.ok(replies.some((reply) => reply.includes('Lobby: https://example.test/lobby')))
   assert.ok(replies.some((reply) => reply.includes('Befehle: !sr <YouTube-Link>')))
   assert.ok(replies.some((reply) => reply.includes('Nutzung: !sr <YouTube-Link>')))
+  assert.ok(incoming.some((message) => message.name === 'Viewer' && message.text === 'einfach so'))
   assert.equal(bot.getStatus().commandsHandled, 6)
   assert.equal(bot.getStatus().messagesSent, 0)
 })
@@ -192,6 +195,7 @@ test('TwitchStreamer launches supervised pipeline, redacts key and stops cleanly
     ffmpegBin: ffmpeg,
     xvfbBin: xvfb,
     chromiumBin: chromium,
+    audioUrl: 'tcp://127.0.0.1:43210',
     warmupMs: 350,
   })
 
@@ -219,6 +223,9 @@ test('TwitchStreamer launches supervised pipeline, redacts key and stops cleanly
     }
     assert.ok(args.includes('x11grab'))
     assert.ok(args.includes('libx264'))
+    assert.ok(args.includes('s16le'))
+    assert.ok(args.includes('tcp://127.0.0.1:43210'))
+    assert.ok(!args.includes('anullsrc'))
     assert.ok(args.includes(`rtmp://live.twitch.tv/app/${secretKey}`))
   } finally {
     await streamer.stop()

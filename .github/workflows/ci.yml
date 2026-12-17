@@ -65,6 +65,8 @@ jobs:
             exit 1
           fi
           curl -fsS http://127.0.0.1:18787/api/stream/status | grep -q '"available":true'
+          curl -fsS http://127.0.0.1:18787/api/audio/status | grep -q '"available":true'
+          curl -fsS http://127.0.0.1:18787/api/live/scene | grep -q '"scene":null'
           curl -fsS http://127.0.0.1:18787/live | grep -q 'id="root"'
           curl -fsS http://127.0.0.1:18787/api/state | grep -q '"gameCount":50'
           echo "Docker smoke test passed"
