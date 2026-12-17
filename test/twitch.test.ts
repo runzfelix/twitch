@@ -47,7 +47,7 @@ test('parseChatCommand handles known shape and rejects non-commands', () => {
   assert.equal(parseChatCommand('!'), null)
 })
 
-test('buildRoundAnnouncement builds a compact round message with live link', () => {
+test('buildRoundAnnouncement builds a compact round message with arena and lobby links', () => {
   const message = buildRoundAnnouncement({
     round: 7,
     gameName: 'Snake',
@@ -59,15 +59,18 @@ test('buildRoundAnnouncement builds a compact round message with live link', () 
   assert.ok(message.includes('3/50'))
   assert.ok(message.includes('Snake'))
   assert.ok(message.includes('https://example.test/live'))
+  assert.ok(message.includes('https://example.test/lobby'))
 })
 
 test('TwitchChatBot reports status and answers chat commands', async () => {
   const replies: string[] = []
+  const incoming: Array<{ name: string; text: string }> = []
   const bot = new TwitchChatBot({
     channel: '#testchannel',
     username: 'botuser',
     token: 'oauth:test-token',
     publicUrl: 'https://example.test',
+    onMessage: (message) => incoming.push(message),
     onSongRequest: async ({ url, requestedBy }) => ({
       ok: true,
       message: `queued ${url} for ${requestedBy}`,
@@ -100,17 +103,36 @@ test('TwitchChatBot reports status and answers chat commands', async () => {
   internals.handleData(
     '@display-name=Viewer;login=viewer :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #testchannel :einfach so\r\n',
   )
+  internals.handleData(
+    '@display-name=Viewer;login=viewer :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #testchannel :!arena\r\n',
+  )
+  internals.handleData(
+    '@display-name=Viewer;login=viewer :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #testchannel :!lobby\r\n',
+  )
+  internals.handleData(
+    '@display-name=Viewer;login=viewer :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #testchannel :!help\r\n',
+  )
+  internals.handleData(
+    '@display-name=Viewer;login=viewer :viewer!viewer@viewer.tmi.twitch.tv PRIVMSG #testchannel :!sr\r\n',
+  )
   await new Promise((resolve) => setTimeout(resolve, 20))
 
   assert.ok(replies.some((reply) => reply.includes('queued https://youtu.be/abc for Viewer')))
   assert.ok(replies.some((reply) => reply.includes('Aktuell: Song A (von Alice)')))
-  assert.equal(bot.getStatus().commandsHandled, 2)
+  assert.ok(replies.some((reply) => reply.includes('Arena live: https://example.test/live')))
+  assert.ok(replies.some((reply) => reply.includes('Lobby: https://example.test/lobby')))
+  assert.ok(replies.some((reply) => reply.includes('Befehle: !sr <YouTube-Link>')))
+  assert.ok(replies.some((reply) => reply.includes('Nutzung: !sr <YouTube-Link>')))
+  assert.ok(incoming.some((message) => message.name === 'Viewer' && message.text === 'einfach so'))
+  assert.equal(bot.getStatus().commandsHandled, 6)
   assert.equal(bot.getStatus().messagesSent, 0)
 })
 
 test('TwitchStreamer reports missing configuration and unavailable tooling', () => {
   const previousPath = process.env.PATH
+  const previousAutoStream = process.env.AUTO_STREAM
   process.env.PATH = ''
+  delete process.env.AUTO_STREAM
   try {
     const unconfigured = new TwitchStreamer({
       pageUrl: 'http://127.0.0.1:8787/live',
@@ -128,9 +150,14 @@ test('TwitchStreamer reports missing configuration and unavailable tooling', () 
     const status = unavailable.getStatus()
     assert.equal(status.state, 'unavailable')
     assert.deepEqual(status.missing, ['ffmpeg', 'Xvfb', 'Chromium'])
+    assert.equal(status.autostart, false)
+    process.env.AUTO_STREAM = 'true'
+    assert.equal(unavailable.getStatus().autostart, true)
     assert.equal(unavailable.start().state, 'unavailable')
   } finally {
     process.env.PATH = previousPath
+    if (previousAutoStream === undefined) delete process.env.AUTO_STREAM
+    else process.env.AUTO_STREAM = previousAutoStream
   }
 })
 
@@ -168,6 +195,7 @@ test('TwitchStreamer launches supervised pipeline, redacts key and stops cleanly
     ffmpegBin: ffmpeg,
     xvfbBin: xvfb,
     chromiumBin: chromium,
+    audioUrl: 'tcp://127.0.0.1:43210',
     warmupMs: 350,
   })
 
@@ -195,6 +223,9 @@ test('TwitchStreamer launches supervised pipeline, redacts key and stops cleanly
     }
     assert.ok(args.includes('x11grab'))
     assert.ok(args.includes('libx264'))
+    assert.ok(args.includes('s16le'))
+    assert.ok(args.includes('tcp://127.0.0.1:43210'))
+    assert.ok(!args.includes('anullsrc'))
     assert.ok(args.includes(`rtmp://live.twitch.tv/app/${secretKey}`))
   } finally {
     await streamer.stop()

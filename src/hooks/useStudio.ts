@@ -8,6 +8,7 @@ import type {
   Match,
   MatchFormat,
   Player,
+  Scene,
   Song,
   StudioState,
 } from '../types'
@@ -26,6 +27,7 @@ export function useStudio() {
   const [musicQueue, setMusicQueue] = useState<Song[]>([])
   const [challenges, setChallenges] = useState<Challenge[]>([])
   const [chat, setChat] = useState<ChatMessage[]>([])
+  const [liveScene, setLiveScene] = useState<Scene | null>(null)
   const [lobbyLink, setLobbyLink] = useState('')
   const socketRef = useRef<Socket | null>(null)
 
@@ -35,6 +37,8 @@ export function useStudio() {
     setMusicQueue(state.musicQueue ?? [])
     setChallenges(state.challenges ?? [])
     setLobbyLink(state.lobbyLink ?? '')
+    if (state.chat) setChat(state.chat.slice(-200))
+    if (state.liveScene !== undefined) setLiveScene(state.liveScene)
   }, [])
 
   const refresh = useCallback(async () => {
@@ -78,6 +82,7 @@ export function useStudio() {
     socket.on('chat:message', (message: ChatMessage) =>
       setChat((prev) => [...prev.slice(-199), message]),
     )
+    socket.on('scene:live', (scene: Scene | null) => setLiveScene(scene))
 
     // oxlint-disable-next-line react/set-state-in-effect
     refresh().finally(() => setLoading(false))
@@ -101,6 +106,10 @@ export function useStudio() {
 
   const sendChat = useCallback((name: string, text: string, playerId?: string) => {
     socketRef.current?.emit('chat:message', { name, text, playerId })
+  }, [])
+
+  const sendScreenFrame = useCallback((elementId: string, dataUrl: string) => {
+    socketRef.current?.emit('studio:screen-frame', { elementId, dataUrl })
   }, [])
 
   const createChallenge = useCallback(
@@ -181,11 +190,13 @@ export function useStudio() {
     musicQueue,
     challenges,
     chat,
+    liveScene,
     lobbyLink,
     refresh,
     joinPlayer,
     sendHeartbeat,
     sendChat,
+    sendScreenFrame,
     createChallenge,
     respondChallenge,
     createMatch,

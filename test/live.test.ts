@@ -60,6 +60,7 @@ before(async () => {
     TWITCH_CLIENT_ID: '',
     TWITCH_CLIENT_SECRET: '',
     PUBLIC_URL: '',
+    LOBBY_URL: base,
     ADMIN_TOKEN: 'test-admin-token',
   }
   delete env.TURSO_DATABASE_URL
@@ -110,6 +111,7 @@ test('always-on arena advances on the server with zero connected clients', async
   const state = await api('/api/state')
   assert.equal(state.status, 200)
   assert.equal(state.body.arena.gameCount, 50)
+  assert.equal(state.body.lobbyLink, `${base}/lobby`)
   assert.equal(state.body.arena.leaderboard.length, 6)
   assert.ok(state.body.arena.gameState)
   assert.ok(state.body.arena.view)
@@ -209,4 +211,105 @@ test('arena snapshot exposes current music queue for the live show', async () =>
   assert.equal(snapshot.status, 200)
   assert.ok(snapshot.body.music)
   assert.ok(Array.isArray(snapshot.body.music.upcoming))
+})
+
+test('stream audio bridge reports availability without secrets', async () => {
+  const audio = await api('/api/audio/status')
+  assert.equal(audio.status, 200)
+  assert.equal(audio.body.available, true)
+  assert.match(audio.body.url ?? '', /^tcp:\/\/127\.0\.0\.1:\d+$/)
+  assert.equal(audio.body.state, 'idle')
+  assert.equal(typeof audio.body.ytDlpAvailable, 'boolean')
+  assert.equal(typeof audio.body.ffmpegAvailable, 'boolean')
+  const testTone = await api('/api/audio/test', { method: 'POST', body: '{}' })
+  assert.equal(testTone.status, 409)
+  assert.equal(testTone.body.error, 'audio_test_unavailable')
+})
+
+test('live scenes and cropped screen frames are broadcast to /live', async () => {
+  const scene = {
+    id: 'scene-test-live',
+    name: 'Test Live Szene',
+    order_index: 0,
+    elements: [
+      {
+        id: 'el-screen-test',
+        type: 'screen' as const,
+        x: 40,
+        y: 40,
+        w: 640,
+        h: 360,
+        rotation: 0,
+        opacity: 1,
+        zIndex: 1,
+        locked: false,
+        visible: true,
+        settings: { cropX: 10, cropY: 20, cropW: 50, cropH: 50 },
+      },
+    ],
+  }
+  const socket = io(base, { transports: ['websocket'] })
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('socket connect timeout')), 3000)
+      socket.once('connect', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    })
+    const sceneLive = new Promise<{ id: string }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('scene:live timeout')), 3000)
+      const onScene = (payload: { id: string } | null) => {
+        if (!payload || payload.id !== scene.id) return
+        clearTimeout(timer)
+        socket.off('scene:live', onScene)
+        resolve(payload)
+      }
+      socket.on('scene:live', onScene)
+    })
+    const frameLive = new Promise<{ elementId: string; dataUrl: string }>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('screen:frame timeout')), 3000)
+      const onFrame = (payload: { elementId: string; dataUrl: string }) => {
+        if (payload.elementId !== 'el-screen-test') return
+        clearTimeout(timer)
+        socket.off('screen:frame', onFrame)
+        resolve(payload)
+      }
+      socket.on('screen:frame', onFrame)
+    })
+    const saved = await api('/api/live/scene', {
+      method: 'POST',
+      body: JSON.stringify({ scene }),
+    })
+    assert.equal(saved.status, 200)
+    assert.equal(saved.body.scene.id, scene.id)
+    const live = await sceneLive
+    assert.equal(live.id, scene.id)
+
+    const frame = { elementId: 'el-screen-test', dataUrl: 'data:image/jpeg;base64,AAAA' }
+    socket.emit('studio:screen-frame', frame)
+    const broadcast = await frameLive
+    assert.deepEqual(broadcast, frame)
+
+    const state = await api('/api/state')
+    assert.equal(state.body.liveScene.id, scene.id)
+    assert.equal(state.body.liveScene.elements[0].settings.cropW, 50)
+
+    const cleared = await api('/api/live/scene', {
+      method: 'POST',
+      body: JSON.stringify({ scene: null }),
+    })
+    assert.equal(cleared.status, 200)
+    assert.equal(cleared.body.scene, null)
+
+    const invalid = await api('/api/live/scene', {
+      method: 'POST',
+      body: JSON.stringify({ scene: { id: '', name: '', elements: 'nope' } }),
+    })
+    assert.equal(invalid.status, 400)
+    assert.equal(invalid.body.error, 'invalid_scene')
+  } finally {
+    socket.removeAllListeners()
+    socket.disconnect()
+  }
 })

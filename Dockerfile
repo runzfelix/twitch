@@ -10,13 +10,17 @@ WORKDIR /app
 ENV NODE_ENV=production PORT=8787
 # Runtime tools for the always-on Twitch RTMP stream:
 # Xvfb + Chromium render /live, FFmpeg captures it and publishes to Twitch.
-RUN apk add --no-cache ffmpeg chromium xvfb \
-  && (apk add --no-cache font-dejavu || apk add --no-cache ttf-dejavu || apk add --no-cache font-liberation || true)
+# Fonts (incl. Noto Color Emoji) keep game symbols readable in the stream.
+# Font packages are optional so a missing package can never break the deploy.
+RUN apk add --no-cache ffmpeg chromium xvfb yt-dlp ca-certificates \
+  && (apk add --no-cache font-noto-emoji || true) \
+  && (apk add --no-cache font-dejavu || apk add --no-cache font-liberation || true)
 COPY package*.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/server.ts ./server.ts
 COPY --from=build /app/arena.ts ./arena.ts
+COPY --from=build /app/audio.ts ./audio.ts
 COPY --from=build /app/streamer.ts ./streamer.ts
 COPY --from=build /app/twitchChat.ts ./twitchChat.ts
 COPY --from=build /app/db.ts ./db.ts

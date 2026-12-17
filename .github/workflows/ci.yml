@@ -32,3 +32,41 @@ jobs:
 
       - name: Build
         run: npm run build
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build --tag twitch-studio:ci .
+
+      - name: Smoke test container
+        run: |
+          set -euo pipefail
+          docker run -d --name twitch-studio-ci \
+            -p 18787:8787 \
+            -e PORT=8787 \
+            -e AUTO_STREAM=false \
+            -e TWITCH_STREAM_KEY= \
+            twitch-studio:ci
+          trap 'docker logs twitch-studio-ci || true; docker rm -f twitch-studio-ci >/dev/null 2>&1 || true' EXIT
+          healthy=0
+          for _ in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:18787/api/health >/dev/null; then
+              healthy=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$healthy" != "1" ]; then
+            echo "Container did not become healthy"
+            exit 1
+          fi
+          curl -fsS http://127.0.0.1:18787/api/stream/status | grep -q '"available":true'
+          curl -fsS http://127.0.0.1:18787/api/audio/status | grep -q '"available":true'
+          curl -fsS http://127.0.0.1:18787/api/live/scene | grep -q '"scene":null'
+          curl -fsS http://127.0.0.1:18787/live | grep -q 'id="root"'
+          curl -fsS http://127.0.0.1:18787/api/state | grep -q '"gameCount":50'
+          echo "Docker smoke test passed"

@@ -1,5 +1,6 @@
 import type {
   ArenaSnapshot,
+  AudioStatus,
   Challenge,
   Game,
   GameCategory,
@@ -43,6 +44,8 @@ const ERROR_LABELS: Record<string, string> = {
   twitch_oauth_not_configured: 'Twitch OAuth ist nicht konfiguriert (Client-ID/Secret fehlen).',
   invalid_redirect_uri: 'Die Redirect-URI ist ungültig.',
   twitch_token_exchange_failed: 'Der Twitch-Token-Austausch ist fehlgeschlagen.',
+  twitch_scope_missing:
+    'Dem Twitch-Token fehlen Chat-Rechte (chat:read und chat:edit). Bitte erneut mit Chat-Berechtigungen anmelden.',
   twitch_unreachable: 'Twitch ist aktuell nicht erreichbar.',
   forbidden: 'Admin-Token fehlt oder ist falsch.',
   streaming_unavailable: 'Streaming ist auf dem Server nicht verfügbar.',
@@ -132,6 +135,11 @@ export const api = {
   saveScene: (scene: Scene) => post<Scene>('/api/scenes', scene),
   deleteScene: (id: string) =>
     request<void>(`/api/scenes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  getLiveScene: () => request<{ scene: Scene | null }>('/api/live/scene'),
+  setLiveScene: (scene: Scene | null) =>
+    post<{ scene: Scene | null }>('/api/live/scene', { scene }),
+  audioStatus: () => request<AudioStatus>('/api/audio/status'),
+  audioTest: () => post<{ ok: boolean; message: string }>('/api/audio/test', {}),
   twitchStatus: () => request<TwitchStatus>('/api/twitch/status'),
   twitchCallback: (code: string, redirectUri: string) =>
     post<{ authenticated: boolean }>('/api/twitch/callback', { code, redirectUri }),

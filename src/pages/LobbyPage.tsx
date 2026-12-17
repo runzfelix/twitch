@@ -105,7 +105,7 @@ export function LobbyPage({
   const [challengeError, setChallengeError] = useState('')
 
   const [chatInput, setChatInput] = useState('')
-  const [copied, setCopied] = useState(false)
+  const [copyState, setCopyState] = useState<'idle' | 'copied' | 'error'>('idle')
   const [profile, setProfile] = useState<PlayerProfile | null>(null)
   const [profileError, setProfileError] = useState('')
 
@@ -257,13 +257,32 @@ export function LobbyPage({
     studio.lobbyLink || (typeof window !== 'undefined' ? `${window.location.origin}/lobby` : '')
 
   const copyLobbyLink = async () => {
+    let copied = false
     try {
-      await navigator.clipboard.writeText(lobbyUrl)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(lobbyUrl)
+        copied = true
+      }
     } catch {
-      setCopied(false)
+      copied = false
     }
+    if (!copied) {
+      try {
+        const textarea = document.createElement('textarea')
+        textarea.value = lobbyUrl
+        textarea.setAttribute('readonly', '')
+        textarea.style.position = 'fixed'
+        textarea.style.opacity = '0'
+        document.body.appendChild(textarea)
+        textarea.select()
+        copied = document.execCommand('copy')
+        textarea.remove()
+      } catch {
+        copied = false
+      }
+    }
+    setCopyState(copied ? 'copied' : 'error')
+    if (copied) setTimeout(() => setCopyState('idle'), 2000)
   }
 
   const sortedPlayers = useMemo(
@@ -369,10 +388,22 @@ export function LobbyPage({
         <div className="lobby-link-row">
           <Link2 size={16} />
           <span className="muted small">Lobby-Link:</span>
-          <code className="lobby-link">{lobbyUrl}</code>
-          <button type="button" className="btn btn-small" onClick={copyLobbyLink}>
-            {copied ? <Check size={14} /> : <Copy size={14} />}
-            {copied ? 'Kopiert' : 'Kopieren'}
+          <code className="lobby-link" title={lobbyUrl}>
+            {lobbyUrl}
+          </code>
+          <button
+            type="button"
+            className="btn btn-small"
+            onClick={copyLobbyLink}
+            aria-live="polite"
+            title={copyState === 'error' ? 'Kopieren nicht möglich – Link manuell markieren' : lobbyUrl}
+          >
+            {copyState === 'copied' ? <Check size={14} /> : <Copy size={14} />}
+            {copyState === 'copied'
+              ? 'Kopiert'
+              : copyState === 'error'
+                ? 'Manuell kopieren'
+                : 'Kopieren'}
           </button>
         </div>
         {profileError && <p className="form-error">{profileError}</p>}

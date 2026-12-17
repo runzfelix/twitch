@@ -13,13 +13,17 @@ import {
   Mic,
   MonitorUp,
   Plus,
+  Radio,
+  Redo2,
   RefreshCw,
   Trash2,
+  Undo2,
   Unlock,
 } from 'lucide-react'
 import type { StudioApi } from '../hooks/useStudio'
 import { API_BASE, api, errorMessage } from '../lib/api'
 import type {
+  AudioStatus,
   Scene,
   SceneElement,
   SceneElementType,
@@ -28,6 +32,7 @@ import type {
   TwitchStatus,
 } from '../types'
 import { MusicQueue } from '../components/MusicQueue'
+import { Visualizer } from '../components/Visualizer'
 
 const STAGE_W = 1280
 const STAGE_H = 720
@@ -366,23 +371,199 @@ function TimerDisplay({ seconds }: { seconds: number }) {
   return <div className="source-timer">{formatTime(remaining)}</div>
 }
 
-function StreamPreview({ stream }: { stream: MediaStream | null }) {
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video) return
-    if (stream) {
-      video.srcObject = stream
-      void video.play().catch(() => undefined)
+function readCrop(settings: SceneSettings) {
+  const x = clamp(Number(settings.cropX ?? 0), 0, 99)
+  const y = clamp(Number(settings.cropY ?? 0), 0, 99)
+  const w = clamp(Number(settings.cropW ?? 100), 1, 100 - x)
+  const h = clamp(Number(settings.cropH ?? 100), 1, 100 - y)
+  return { x, y, w, h }
+}
+
+function isLikelyIpad() {
+  if (typeof navigator === 'undefined') return false
+  const ua = navigator.userAgent
+  return /iPad/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+}
+
+function normalizeRotation(value: unknown): number {
+  const number = Number(value)
+  if (!Number.isFinite(number)) return 0
+  return ((Math.round(number / 90) * 90) % 360 + 360) % 360
+}
+
+/**
+ * Correction applied to the *incoming* capture before cropping.
+ * iPad Safari often delivers the shared screen rotated 90° clockwise, so the
+ * automatic default rotates it 90° counter-clockwise (270° clockwise).
+ */
+function resolveCaptureRotation(settings: SceneSettings, type: SceneElementType): number {
+  const explicit = settings.orientationFix
+  if (explicit !== undefined && explicit !== null && explicit !== 'auto') {
+    return normalizeRotation(explicit)
+  }
+  return type === 'screen' && isLikelyIpad() ? 270 : 0
+}
+
+function drawCapturedFrame(
+  target: CanvasRenderingContext2D,
+  video: HTMLVideoElement,
+  settings: SceneSettings,
+  type: SceneElementType,
+  outWidth: number,
+  outHeight: number,
+  scratch: HTMLCanvasElement,
+) {
+  const sourceWidth = video.videoWidth
+  const sourceHeight = video.videoHeight
+  if (sourceWidth <= 0 || sourceHeight <= 0) return false
+
+  const rotation = resolveCaptureRotation(settings, type)
+  let source: CanvasImageSource = video
+  let usableWidth = sourceWidth
+  let usableHeight = sourceHeight
+
+  if (rotation !== 0) {
+    const quarterTurn = rotation === 90 || rotation === 270
+    const rotatedWidth = quarterTurn ? sourceHeight : sourceWidth
+    const rotatedHeight = quarterTurn ? sourceWidth : sourceHeight
+    if (scratch.width !== rotatedWidth) scratch.width = rotatedWidth
+    if (scratch.height !== rotatedHeight) scratch.height = rotatedHeight
+    const scratchContext = scratch.getContext('2d')
+    if (!scratchContext) return false
+    scratchContext.save()
+    scratchContext.setTransform(1, 0, 0, 1, 0, 0)
+    scratchContext.clearRect(0, 0, rotatedWidth, rotatedHeight)
+    if (rotation === 90) {
+      scratchContext.translate(rotatedWidth, 0)
+      scratchContext.rotate(Math.PI / 2)
+    } else if (rotation === 180) {
+      scratchContext.translate(rotatedWidth, rotatedHeight)
+      scratchContext.rotate(Math.PI)
     } else {
-      video.srcObject = null
+      scratchContext.translate(0, rotatedHeight)
+      scratchContext.rotate(-Math.PI / 2)
     }
+    scratchContext.drawImage(video, 0, 0)
+    scratchContext.restore()
+    source = scratch
+    usableWidth = rotatedWidth
+    usableHeight = rotatedHeight
+  }
+
+  const crop = readCrop(settings)
+  const sx = (usableWidth * crop.x) / 100
+  const sy = (usableHeight * crop.y) / 100
+  const sw = Math.max(1, (usableWidth * crop.w) / 100)
+  const sh = Math.max(1, (usableHeight * crop.h) / 100)
+  target.drawImage(source, sx, sy, sw, sh, 0, 0, outWidth, outHeight)
+  return true
+}
+
+function CroppedStreamPreview({
+  stream,
+  settings,
+  aspect,
+  type,
+}: {
+  stream: MediaStream
+  settings: SceneSettings
+  aspect: number
+  type: SceneElementType
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null)
+  const settingsRef = useRef(settings)
+  useEffect(() => {
+    settingsRef.current = settings
+  }, [settings])
+  useEffect(() => {
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const context = canvas.getContext('2d')
+    if (!context) return
+    const video = document.createElement('video')
+    video.srcObject = stream
+    video.muted = true
+    video.playsInline = true
+    void video.play().catch(() => undefined)
+    const scratch = document.createElement('canvas')
+    const width = 640
+    const height = Math.round(clamp(width / Math.max(0.2, aspect), 120, 720))
+    canvas.width = width
+    canvas.height = height
+    let frame = 0
+    const draw = () => {
+      drawCapturedFrame(context, video, settingsRef.current, type, width, height, scratch)
+      frame = requestAnimationFrame(draw)
+    }
+    frame = requestAnimationFrame(draw)
     return () => {
+      cancelAnimationFrame(frame)
+      video.pause()
       video.srcObject = null
     }
-  }, [stream])
-  if (!stream) return null
-  return <video ref={videoRef} autoPlay muted playsInline className="source-media" />
+  }, [stream, aspect, type])
+  return <canvas ref={canvasRef} className="source-media source-canvas" />
+}
+
+function useStreamFramePublisher(
+  stream: MediaStream | null,
+  type: 'screen' | 'camera',
+  scene: Scene | undefined,
+  sendFrame: (elementId: string, dataUrl: string) => void,
+) {
+  const sceneRef = useRef<Scene | undefined>(scene)
+  useEffect(() => {
+    sceneRef.current = scene
+  }, [scene])
+  const sceneId = scene?.id
+  useEffect(() => {
+    if (!stream || !sceneId) return
+    const video = document.createElement('video')
+    video.srcObject = stream
+    video.muted = true
+    video.playsInline = true
+    void video.play().catch(() => undefined)
+    const canvas = document.createElement('canvas')
+    const scratch = document.createElement('canvas')
+    const send = () => {
+      if (video.videoWidth <= 0 || video.videoHeight <= 0) return
+      const current = sceneRef.current
+      if (!current) return
+      const elements = current.elements.filter(
+        (element) => element.visible && element.type === type,
+      )
+      for (const element of elements) {
+        const outWidth = Math.min(960, Math.max(320, Math.round(element.w)))
+        const outHeight = Math.max(120, Math.round(outWidth / Math.max(0.15, element.w / element.h)))
+        if (canvas.width !== outWidth || canvas.height !== outHeight) {
+          canvas.width = outWidth
+          canvas.height = outHeight
+        }
+        const context = canvas.getContext('2d')
+        if (!context) continue
+        drawCapturedFrame(
+          context,
+          video,
+          element.settings,
+          element.type,
+          outWidth,
+          outHeight,
+          scratch,
+        )
+        try {
+          sendFrame(element.id, canvas.toDataURL('image/jpeg', 0.72))
+        } catch {
+          // ignore capture frame errors
+        }
+      }
+    }
+    const timer = window.setInterval(send, 180)
+    return () => {
+      window.clearInterval(timer)
+      video.pause()
+      video.srcObject = null
+    }
+  }, [stream, type, sceneId, sendFrame])
 }
 
 interface SourceContentProps {
@@ -416,7 +597,12 @@ function SourceContent({
   }
   if (element.type === 'camera') {
     return cameraStream ? (
-      <StreamPreview stream={cameraStream} />
+      <CroppedStreamPreview
+        stream={cameraStream}
+        settings={settings}
+        aspect={element.w / element.h}
+        type={element.type}
+      />
     ) : (
       <div className="source-placeholder">
         <Camera size={26} />
@@ -426,7 +612,12 @@ function SourceContent({
   }
   if (element.type === 'screen') {
     return screenStream ? (
-      <StreamPreview stream={screenStream} />
+      <CroppedStreamPreview
+        stream={screenStream}
+        settings={settings}
+        aspect={element.w / element.h}
+        type={element.type}
+      />
     ) : (
       <div className="source-placeholder">
         <MonitorUp size={26} />
@@ -462,13 +653,13 @@ function SourceContent({
   }
   if (element.type === 'music') {
     return (
-      <div className="source-music">
-        <div className="mini-bars" aria-hidden="true">
-          {Array.from({ length: 14 }, (_, index) => (
-            <span key={index} style={{ animationDelay: `${index * 0.09}s` }} />
-          ))}
-        </div>
-        <span>Visualizer · {settings.preset ?? 'bars'}</span>
+      <div className="source-music source-music-live">
+        <Visualizer
+          preset={settings.preset ?? 'bars'}
+          height={Math.max(80, element.h)}
+          className="source-music-canvas"
+        />
+        <span className="source-music-label">Visualizer · {settings.preset ?? 'bars'}</span>
       </div>
     )
   }
@@ -560,9 +751,78 @@ const STREAM_STATE_LABELS: Record<StreamStatus['state'], string> = {
 }
 
 export function StudioPage({ studio }: { studio: StudioApi }) {
-  const [scenes, setScenes] = useState<Scene[]>(loadLocalScenes)
+  const [scenes, setScenesState] = useState<Scene[]>(loadLocalScenes)
+  const scenesRef = useRef<Scene[]>(scenes)
   const [activeSceneId, setActiveSceneId] = useState<string>(() => scenes[0]?.id ?? '')
   const [selectedElementId, setSelectedElementId] = useState<string>('')
+  const [history, setHistory] = useState<{ past: Scene[][]; future: Scene[][] }>({
+    past: [],
+    future: [],
+  })
+  const historyRef = useRef(history)
+  const commitScenes = useCallback((updater: Scene[] | ((prev: Scene[]) => Scene[])) => {
+    const previous = scenesRef.current
+    const next = typeof updater === 'function' ? updater(previous) : updater
+    if (next === previous || JSON.stringify(next) === JSON.stringify(previous)) return
+    const nextHistory = {
+      past: [...historyRef.current.past.slice(-49), previous],
+      future: [],
+    }
+    historyRef.current = nextHistory
+    setHistory(nextHistory)
+    scenesRef.current = next
+    setScenesState(next)
+  }, [])
+  const mutateScenesTransient = useCallback((updater: (prev: Scene[]) => Scene[]) => {
+    const previous = scenesRef.current
+    const next = updater(previous)
+    if (next === previous) return
+    scenesRef.current = next
+    setScenesState(next)
+  }, [])
+  const commitHistorySnapshot = useCallback((snapshot: Scene[]) => {
+    if (JSON.stringify(snapshot) === JSON.stringify(scenesRef.current)) return
+    const nextHistory = {
+      past: [...historyRef.current.past.slice(-49), snapshot],
+      future: [],
+    }
+    historyRef.current = nextHistory
+    setHistory(nextHistory)
+  }, [])
+  const undo = useCallback(() => {
+    const { past, future } = historyRef.current
+    if (past.length === 0) return
+    const previous = past[past.length - 1]
+    const nextHistory = {
+      past: past.slice(0, -1),
+      future: [scenesRef.current, ...future].slice(0, 50),
+    }
+    historyRef.current = nextHistory
+    setHistory(nextHistory)
+    scenesRef.current = previous
+    setScenesState(previous)
+    setActiveSceneId((current) =>
+      previous.some((scene) => scene.id === current) ? current : previous[0]?.id ?? '',
+    )
+    setSelectedElementId('')
+  }, [])
+  const redo = useCallback(() => {
+    const { past, future } = historyRef.current
+    if (future.length === 0) return
+    const next = future[0]
+    const nextHistory = {
+      past: [...past.slice(-49), scenesRef.current],
+      future: future.slice(1),
+    }
+    historyRef.current = nextHistory
+    setHistory(nextHistory)
+    scenesRef.current = next
+    setScenesState(next)
+    setActiveSceneId((current) =>
+      next.some((scene) => scene.id === current) ? current : next[0]?.id ?? '',
+    )
+    setSelectedElementId('')
+  }, [])
   const [newSourceType, setNewSourceType] = useState<SceneElementType>('camera')
   const [scale, setScale] = useState(1)
   const [cloudMessage, setCloudMessage] = useState('')
@@ -590,6 +850,10 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   const [streamStatus, setStreamStatus] = useState<StreamStatus | null>(null)
   const [streamBusy, setStreamBusy] = useState(false)
   const [streamError, setStreamError] = useState('')
+  const [audioStatus, setAudioStatus] = useState<AudioStatus | null>(null)
+  const [audioTestBusy, setAudioTestBusy] = useState(false)
+  const [audioMessage, setAudioMessage] = useState('')
+  const [liveBusy, setLiveBusy] = useState(false)
 
   const activeScene = useMemo(
     () => scenes.find((scene) => scene.id === activeSceneId) ?? scenes[0],
@@ -599,6 +863,49 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
     () => activeScene?.elements.find((element) => element.id === selectedElementId) ?? null,
     [activeScene, selectedElementId],
   )
+
+  useStreamFramePublisher(
+    screenStream,
+    'screen',
+    studio.liveScene ?? undefined,
+    studio.sendScreenFrame,
+  )
+  useStreamFramePublisher(
+    cameraStream,
+    'camera',
+    studio.liveScene ?? undefined,
+    studio.sendScreenFrame,
+  )
+
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)
+      ) {
+        return
+      }
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        if (event.shiftKey) redo()
+        else undo()
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'y') {
+        event.preventDefault()
+        redo()
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [redo, undo])
+
+  useEffect(() => {
+    if (!activeScene || studio.liveScene?.id !== activeScene.id) return
+    const timer = window.setTimeout(() => {
+      void api.setLiveScene(activeScene).catch(() => undefined)
+    }, 280)
+    return () => window.clearTimeout(timer)
+  }, [activeScene, studio.liveScene?.id])
 
   useEffect(() => {
     try {
@@ -643,6 +950,12 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
           if (!cancelled) setStreamStatus(status)
         })
         .catch(() => undefined)
+      api
+        .audioStatus()
+        .then((status) => {
+          if (!cancelled) setAudioStatus(status)
+        })
+        .catch(() => undefined)
     }
     loadStatus()
     const timer = window.setInterval(loadStatus, 5000)
@@ -679,6 +992,20 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
     }
   }
 
+  const handleAudioTest = async () => {
+    setAudioTestBusy(true)
+    setAudioMessage('')
+    try {
+      const result = await api.audioTest()
+      setAudioMessage(result.message)
+      setAudioStatus(await api.audioStatus())
+    } catch (error) {
+      setAudioMessage(errorMessage(error))
+    } finally {
+      setAudioTestBusy(false)
+    }
+  }
+
   useEffect(() => {
     return () => {
       cancelAnimationFrame(meterFrameRef.current)
@@ -690,8 +1017,8 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   }, [])
 
   const updateScene = useCallback((sceneId: string, updater: (scene: Scene) => Scene) => {
-    setScenes((prev) => prev.map((scene) => (scene.id === sceneId ? updater(scene) : scene)))
-  }, [])
+    commitScenes((prev) => prev.map((scene) => (scene.id === sceneId ? updater(scene) : scene)))
+  }, [commitScenes])
 
   const patchElement = useCallback(
     (sceneId: string, elementId: string, patch: Partial<SceneElement>) => {
@@ -722,7 +1049,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
       elements: [],
       order_index: scenes.length,
     }
-    setScenes((prev) => [...prev, scene])
+    commitScenes((prev) => [...prev, scene])
     setActiveSceneId(scene.id)
     setSelectedElementId('')
   }
@@ -740,7 +1067,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
         settings: { ...element.settings },
       })),
     }
-    setScenes((prev) => {
+    commitScenes((prev) => {
       const index = prev.findIndex((scene) => scene.id === sceneId)
       const next = [...prev]
       next.splice(index + 1, 0, copy)
@@ -751,25 +1078,63 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   }
 
   const deleteScene = (sceneId: string) => {
-    const remaining = scenes.filter((scene) => scene.id !== sceneId)
+    const currentScenes = scenesRef.current
+    const remaining = currentScenes.filter((scene) => scene.id !== sceneId)
     setSelectedElementId('')
     if (remaining.length === 0) {
       const fresh: Scene = { id: createId('scene'), name: 'Szene 1', elements: [] }
-      setScenes([fresh])
+      commitScenes([fresh])
       setActiveSceneId(fresh.id)
-      return
+    } else {
+      const next = remaining.map((scene, order) => ({ ...scene, order_index: order }))
+      commitScenes(next)
+      if (activeSceneId === sceneId) {
+        const index = currentScenes.findIndex((scene) => scene.id === sceneId)
+        const fallback = next[Math.min(Math.max(index, 0), next.length - 1)]
+        setActiveSceneId(fallback.id)
+      }
     }
-    const next = remaining.map((scene, order) => ({ ...scene, order_index: order }))
-    setScenes(next)
-    if (activeSceneId === sceneId) {
-      const index = scenes.findIndex((scene) => scene.id === sceneId)
-      const fallback = next[Math.min(Math.max(index, 0), next.length - 1)]
-      setActiveSceneId(fallback.id)
+    if (studio.liveScene?.id === sceneId) {
+      void api.setLiveScene(null).catch((error) => setCloudMessage(errorMessage(error)))
+    }
+    void api.deleteScene(sceneId).catch((error) => {
+      if (error instanceof Error && error.message.includes('404')) return
+      setCloudMessage(errorMessage(error))
+    })
+  }
+
+  const goLive = async (scene: Scene) => {
+    setLiveBusy(true)
+    setCloudMessage('')
+    try {
+      await api.saveScene({
+        ...scene,
+        order_index: scenes.findIndex((entry) => entry.id === scene.id),
+      })
+      await api.setLiveScene(scene)
+      setCloudMessage(`Szene „${scene.name}“ ist jetzt live im Stream.`)
+    } catch (error) {
+      setCloudMessage(errorMessage(error))
+    } finally {
+      setLiveBusy(false)
+    }
+  }
+
+  const goArena = async () => {
+    setLiveBusy(true)
+    setCloudMessage('')
+    try {
+      await api.setLiveScene(null)
+      setCloudMessage('Arena-Show ist wieder live im Stream.')
+    } catch (error) {
+      setCloudMessage(errorMessage(error))
+    } finally {
+      setLiveBusy(false)
     }
   }
 
   const moveScene = (sceneId: string, direction: -1 | 1) => {
-    setScenes((prev) => {
+    commitScenes((prev) => {
       const index = prev.findIndex((scene) => scene.id === sceneId)
       const target = index + direction
       if (index < 0 || target < 0 || target >= prev.length) return prev
@@ -851,19 +1216,34 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
     }
     const sceneId = activeScene.id
     const elementId = element.id
+    const startingScenes = scenesRef.current
     const centerX = rect.left + (element.x + element.w / 2) / scaleX
     const centerY = rect.top + (element.y + element.h / 2) / scaleY
+    const patchTransient = (patch: Partial<SceneElement>) => {
+      mutateScenesTransient((prev) =>
+        prev.map((scene) =>
+          scene.id === sceneId
+            ? {
+                ...scene,
+                elements: scene.elements.map((item) =>
+                  item.id === elementId ? { ...item, ...patch } : item,
+                ),
+              }
+            : scene,
+        ),
+      )
+    }
 
     const handleMove = (moveEvent: PointerEvent) => {
       const dx = (moveEvent.clientX - startX) * scaleX
       const dy = (moveEvent.clientY - startY) * scaleY
       if (mode === 'move') {
-        patchElement(sceneId, elementId, {
+        patchTransient({
           x: Math.round(clamp(start.x + dx, 0, Math.max(0, STAGE_W - start.w))),
           y: Math.round(clamp(start.y + dy, 0, Math.max(0, STAGE_H - start.h))),
         })
       } else if (mode === 'resize') {
-        patchElement(sceneId, elementId, {
+        patchTransient({
           w: Math.round(clamp(start.w + dx, 40, STAGE_W - start.x)),
           h: Math.round(clamp(start.h + dy, 40, STAGE_H - start.y)),
         })
@@ -871,7 +1251,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
         const angle =
           (Math.atan2(moveEvent.clientY - centerY, moveEvent.clientX - centerX) * 180) /
           Math.PI
-        patchElement(sceneId, elementId, {
+        patchTransient({
           rotation: Math.round(((angle + 90 + 180) % 360) - 180),
         })
       }
@@ -880,6 +1260,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
       window.removeEventListener('pointermove', handleMove)
       window.removeEventListener('pointerup', handleUp)
       window.removeEventListener('pointercancel', handleUp)
+      commitHistorySnapshot(startingScenes)
     }
     window.addEventListener('pointermove', handleMove)
     window.addEventListener('pointerup', handleUp)
@@ -932,7 +1313,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
         setCloudMessage('Keine Szenen in der Cloud vorhanden.')
         return
       }
-      setScenes(remote)
+      commitScenes(remote)
       setActiveSceneId(remote[0].id)
       setSelectedElementId('')
       setCloudMessage(`${remote.length} Szene(n) aus der Cloud geladen.`)
@@ -1096,6 +1477,29 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
   const twitchRedirectUri =
     typeof window !== 'undefined' ? `${window.location.origin}/twitch/callback` : ''
   const twitchLoginUrl = `${API_BASE}/api/twitch/login?redirect_uri=${encodeURIComponent(twitchRedirectUri)}`
+  const isActiveSceneLive = Boolean(activeScene && studio.liveScene?.id === activeScene.id)
+  const selectedCrop = selectedElement ? readCrop(selectedElement.settings) : null
+  const selectedOrientation =
+    selectedElement?.settings.orientationFix === undefined ||
+    selectedElement.settings.orientationFix === null ||
+    selectedElement.settings.orientationFix === 'auto'
+      ? 'auto'
+      : String(normalizeRotation(selectedElement.settings.orientationFix))
+  const automaticOrientation =
+    selectedElement?.type === 'screen' && isLikelyIpad() ? 270 : 0
+
+  const updateSelectedCrop = (
+    patch: Partial<Pick<SceneSettings, 'cropX' | 'cropY' | 'cropW' | 'cropH'>>,
+  ) => {
+    if (!selectedElement) return
+    const crop = readCrop({ ...selectedElement.settings, ...patch })
+    patchSettings(selectedElement, {
+      cropX: crop.x,
+      cropY: crop.y,
+      cropW: crop.w,
+      cropH: crop.h,
+    })
+  }
 
   return (
     <div className="page studio-page">
@@ -1121,7 +1525,10 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                     setSelectedElementId('')
                   }}
                 >
-                  {scene.name}
+                  <span>{scene.name}</span>
+                  {studio.liveScene?.id === scene.id && (
+                    <span className="scene-live-badge">LIVE</span>
+                  )}
                 </button>
                 <div className="scene-actions">
                   <button
@@ -1250,6 +1657,46 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                 </span>
               </div>
               <div className="toolbar-actions">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={undo}
+                  disabled={history.past.length === 0}
+                  title="Rückgängig (Strg+Z)"
+                  aria-label="Rückgängig"
+                >
+                  <Undo2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn"
+                  onClick={redo}
+                  disabled={history.future.length === 0}
+                  title="Wiederholen (Strg+Shift+Z)"
+                  aria-label="Wiederholen"
+                >
+                  <Redo2 size={16} />
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-small ${isActiveSceneLive ? 'btn-active' : 'btn-primary'}`}
+                  onClick={() => activeScene && void goLive(activeScene)}
+                  disabled={!activeScene || liveBusy}
+                  title="Aktuelle Szene in den Live-Stream senden"
+                >
+                  <Radio size={15} /> {isActiveSceneLive ? 'Live aktualisieren' : 'Szene live senden'}
+                </button>
+                {studio.liveScene && (
+                  <button
+                    type="button"
+                    className="btn btn-small"
+                    onClick={() => void goArena()}
+                    disabled={liveBusy}
+                    title="Zur autonomen Arena-Show zurückwechseln"
+                  >
+                    Arena-Show
+                  </button>
+                )}
                 <a className="btn btn-small" href="/live" target="_blank" rel="noreferrer">
                   Live-Bühne öffnen ↗
                 </a>
@@ -1339,8 +1786,20 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
             </div>
             <p className="canvas-hint muted small">
               Ziehen zum Verschieben · Ecken-Handle zum Skalieren · oberer Punkt zum Drehen ·
-              Pfeiltasten zum Nudgen
+              Pfeiltasten zum Nudgen · Strg+Z Rückgängig
             </p>
+          </section>
+
+          <section className="panel stream-preview-panel">
+            <div className="panel-header">
+              <h2>Stream-Vorschau</h2>
+              <span className={`status-pill ${isActiveSceneLive ? 'status-ok' : ''}`}>
+                {studio.liveScene ? `Live: ${studio.liveScene.name}` : 'Live: Arena-Show'}
+              </span>
+            </div>
+            <div className="stream-preview-frame">
+              <iframe src="/live?preview=1" title="Stream-Vorschau" />
+            </div>
           </section>
 
           <div className="studio-tools-grid">
@@ -1492,18 +1951,92 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                   )}
                   {streamError && <p className="form-error small">{streamError}</p>}
                   <div className="twitch-status">
+                    <strong>Stream-Audio</strong>
+                    <span
+                      className={`status-pill ${
+                        audioStatus?.state === 'playing' ? 'status-ok' : ''
+                      }`}
+                    >
+                      {audioStatus
+                        ? audioStatus.state === 'playing'
+                          ? 'Spielt im Stream'
+                          : audioStatus.state === 'resolving'
+                            ? 'Lädt Song…'
+                            : audioStatus.state === 'error'
+                              ? 'Audiofehler'
+                              : 'Bereit (Stille)'
+                        : 'Lädt…'}
+                    </span>
+                  </div>
+                  {audioStatus?.state === 'playing' && audioStatus.songTitle && (
+                    <p className="muted small">Song im Stream: {audioStatus.songTitle}</p>
+                  )}
+                  {audioStatus && (
+                    <p className="muted small">
+                      Audio-Clients: {audioStatus.clients} · yt-dlp:{' '}
+                      {audioStatus.ytDlpAvailable ? 'bereit' : 'fehlt'} · FFmpeg:{' '}
+                      {audioStatus.ffmpegAvailable ? 'bereit' : 'fehlt'}
+                    </p>
+                  )}
+                  {audioStatus?.lastError && (
+                    <p className="form-error small">{audioStatus.lastError}</p>
+                  )}
+                  {audioStatus && audioStatus.clients === 0 && (
+                    <p className="muted small">
+                      Der Stream ist noch nicht mit der Audio-Bridge verbunden. Starte den
+                      Stream, damit Musik bei Twitch hörbar wird.
+                    </p>
+                  )}
+                  <div className="button-row">
+                    <button
+                      type="button"
+                      className="btn btn-small"
+                      disabled={audioTestBusy || !audioStatus?.clients}
+                      onClick={() => void handleAudioTest()}
+                      title="Kurzen Testton in den Stream senden"
+                    >
+                      {audioTestBusy ? 'Sende Testton…' : 'Testton senden'}
+                    </button>
+                  </div>
+                  {audioMessage && <p className="muted small">{audioMessage}</p>}
+                  <div className="twitch-status">
                     <strong>Chat-Bot</strong>
-                    <span className="status-pill">
+                    <span
+                      className={`status-pill ${
+                        twitchStatus?.chat?.joined ? 'status-ok' : ''
+                      }`}
+                    >
                       {twitchStatus?.chat?.configured
                         ? twitchStatus.chat.joined
                           ? 'Verbunden'
-                          : 'Verbindet…'
+                          : twitchStatus.chat.connected
+                            ? 'Verbinde…'
+                            : 'Nicht verbunden'
                         : 'Nicht konfiguriert'}
                     </span>
                   </div>
                   {twitchStatus?.chat?.configured && (
                     <p className="muted small">
-                      !sr, !queue, !arena & Runden-Links laufen serverseitig weiter.
+                      !sr, !queue, !arena &amp; Runden-Links laufen serverseitig weiter
+                      {twitchStatus.chat.joined
+                        ? ` · ${twitchStatus.chat.commandsHandled} Befehle · ${twitchStatus.chat.messagesSent} Antworten`
+                        : ''}
+                    </p>
+                  )}
+                  {twitchStatus?.chat?.lastError && (
+                    <p className="form-error small">{twitchStatus.chat.lastError}</p>
+                  )}
+                  {twitchStatus?.chat?.configured && !twitchStatus.chat.joined && (
+                    <p className="muted small">
+                      Prüfe Token-Scopes <code>chat:read</code> + <code>chat:edit</code> und ob
+                      der Bot-Name zum Token gehört.
+                    </p>
+                  )}
+                  {twitchStatus && !twitchStatus.chat?.configured && (
+                    <p className="muted small">
+                      Für <code>!sr</code> im Chat setze <code>TWITCH_CHANNEL</code>,{' '}
+                      <code>TWITCH_BOT_USERNAME</code> und <code>TWITCH_BOT_OAUTH_TOKEN</code>{' '}
+                      (Scopes <code>chat:read</code>, <code>chat:edit</code>).
                     </p>
                   )}
                 </div>
@@ -1743,6 +2276,91 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
                   </select>
                 </label>
               )}
+              {(selectedElement.type === 'camera' || selectedElement.type === 'screen') && (
+                <>
+                  <label className="field">
+                    <span>Ausrichtung ausgleichen</span>
+                    <select
+                      value={selectedOrientation}
+                      onChange={(event) =>
+                        patchSettings(selectedElement, {
+                          orientationFix:
+                            event.target.value === 'auto'
+                              ? undefined
+                              : Number(event.target.value),
+                        })
+                      }
+                    >
+                      <option value="auto">
+                        Automatisch (
+                        {automaticOrientation === 270 ? 'iPad: 90° links' : '0°'}
+                        )
+                      </option>
+                      <option value="0">0° – unverändert</option>
+                      <option value="270">90° links drehen</option>
+                      <option value="90">90° rechts drehen</option>
+                      <option value="180">180° drehen</option>
+                    </select>
+                  </label>
+                  <p className="muted small">
+                    iPad-Safari liefert den geteilten Bildschirm oft um 90° nach rechts
+                    gedreht. „Automatisch“ gleicht das auf dem iPad aus; die Einstellung
+                    wirkt vor dem Zuschneiden.
+                  </p>
+                </>
+              )}
+              {(selectedElement.type === 'camera' || selectedElement.type === 'screen') &&
+                selectedCrop && (
+                  <>
+                    <div className="panel-divider" />
+                    <h3>Ausschnitt (nur Teil der Quelle)</h3>
+                    <div className="field-grid">
+                      <NumberInput
+                        label="X %"
+                        value={selectedCrop.x}
+                        min={0}
+                        max={99}
+                        onChange={(value) => updateSelectedCrop({ cropX: value })}
+                      />
+                      <NumberInput
+                        label="Y %"
+                        value={selectedCrop.y}
+                        min={0}
+                        max={99}
+                        onChange={(value) => updateSelectedCrop({ cropY: value })}
+                      />
+                      <NumberInput
+                        label="Breite %"
+                        value={selectedCrop.w}
+                        min={1}
+                        max={100}
+                        onChange={(value) => updateSelectedCrop({ cropW: value })}
+                      />
+                      <NumberInput
+                        label="Höhe %"
+                        value={selectedCrop.h}
+                        min={1}
+                        max={100}
+                        onChange={(value) => updateSelectedCrop({ cropH: value })}
+                      />
+                    </div>
+                    <div className="button-row">
+                      <button
+                        type="button"
+                        className="btn btn-small"
+                        onClick={() =>
+                          updateSelectedCrop({ cropX: 0, cropY: 0, cropW: 100, cropH: 100 })
+                        }
+                      >
+                        Ausschnitt zurücksetzen
+                      </button>
+                    </div>
+                    <p className="muted small">
+                      Mehrere Bildschirm-Quellen in derselben Szene zeigen verschiedene
+                      Ausschnitte deines Bildschirms an unterschiedlichen Stellen im Stream.
+                    </p>
+                  </>
+                )}
               {(selectedElement.type === 'camera' ||
                 selectedElement.type === 'screen' ||
                 selectedElement.type === 'microphone') && (
@@ -1757,7 +2375,8 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
               )}
               {selectedElement.type === 'chat' && (
                 <p className="muted small">
-                  Zeigt das Chat-Overlay. Nachrichten erscheinen in der Lobby.
+                  Zeigt den Twitch-Chat live als Overlay im Stream, sobald Nachrichten
+                  eintreffen.
                 </p>
               )}
 
@@ -1830,7 +2449,7 @@ export function StudioPage({ studio }: { studio: StudioApi }) {
             className="btn btn-small ghost-btn"
             onClick={() => {
               const fresh = createDefaultScenes()
-              setScenes(fresh)
+              commitScenes(fresh)
               setActiveSceneId(fresh[0].id)
               setSelectedElementId('')
             }}

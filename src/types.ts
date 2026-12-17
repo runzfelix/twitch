@@ -20,6 +20,10 @@ export interface SceneSettings {
   url?: string
   seconds?: number
   preset?: 'bars' | 'circle' | 'wave'
+  cropX?: number
+  cropY?: number
+  cropW?: number
+  cropH?: number
   [key: string]: unknown
 }
 
@@ -116,6 +120,8 @@ export interface StudioState {
   scenes: Scene[]
   challenges: Challenge[]
   lobbyLink: string
+  liveScene?: Scene | null
+  chat?: ChatMessage[]
   arena?: ArenaSnapshot
 }
 
@@ -211,6 +217,18 @@ export interface StreamStatus {
   bitrate: string
   pageUrl?: string
   missing: string[]
+}
+
+export interface AudioStatus {
+  available: boolean
+  url?: string
+  clients: number
+  state: 'idle' | 'resolving' | 'playing' | 'error'
+  songId?: string
+  songTitle?: string
+  lastError?: string
+  ytDlpAvailable: boolean
+  ffmpegAvailable: boolean
 }
 
 export interface TwitchChatStatus {

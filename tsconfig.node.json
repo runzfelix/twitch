@@ -19,5 +19,5 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
-  "include": ["vite.config.ts", "server.ts", "streamer.ts", "twitchChat.ts", "db.ts", "elo.ts", "games.ts"]
+  "include": ["vite.config.ts", "server.ts", "streamer.ts", "audio.ts", "twitchChat.ts", "db.ts", "elo.ts", "games.ts"]
 }

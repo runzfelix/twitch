@@ -10,7 +10,7 @@ services:
       - key: NODE_ENV
         value: production
       - key: AUTO_STREAM
-        value: "true"
+        value: "false"
       # Secrets are entered in the Render dashboard when applying the blueprint.
       - key: TWITCH_STREAM_KEY
         sync: false

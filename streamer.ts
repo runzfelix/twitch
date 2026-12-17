@@ -19,6 +19,7 @@ export interface TwitchStreamerOptions {
   ffmpegBin?: string
   xvfbBin?: string
   chromiumBin?: string
+  audioUrl?: string
   warmupMs?: number
   onStatusChange?: (status: StreamStatus) => void
 }
@@ -96,6 +97,7 @@ export class TwitchStreamer {
   private readonly display: string
   private readonly rtmpUrl: string
   private readonly x11SocketDir: string
+  private readonly audioUrl?: string
   private readonly warmupMs: number
   private readonly onStatusChange?: (status: StreamStatus) => void
   private readonly explicitBins: { ffmpeg?: string; xvfb?: string; chromium?: string }
@@ -121,11 +123,12 @@ export class TwitchStreamer {
     this.width = finiteNumber(options.width, 1280, 640, 3840)
     this.height = finiteNumber(options.height, 720, 360, 2160)
     this.fps = finiteNumber(options.fps, 30, 10, 60)
-    this.bitrate = options.bitrate ?? '2500k'
+    this.bitrate = options.bitrate ?? '3500k'
     this.preset = options.preset ?? 'veryfast'
     this.display = options.display ?? ':99'
     this.rtmpUrl = options.rtmpUrl ?? 'rtmp://live.twitch.tv/app'
     this.x11SocketDir = options.x11SocketDir ?? '/tmp/.X11-unix'
+    this.audioUrl = options.audioUrl?.trim() || undefined
     this.warmupMs = Math.max(300, options.warmupMs ?? 2500)
     this.onStatusChange = options.onStatusChange
     this.explicitBins = {
@@ -161,7 +164,7 @@ export class TwitchStreamer {
       available: Boolean(binaries.ffmpeg && binaries.xvfb && binaries.chromium),
       live: this.state === 'live',
       state: this.state,
-      autostart: process.env.AUTO_STREAM !== 'false',
+      autostart: process.env.AUTO_STREAM === 'true',
       restarts: this.restarts,
       resolution: `${this.width}x${this.height}`,
       fps: this.fps,
@@ -344,6 +347,7 @@ export class TwitchStreamer {
         '--disable-popup-blocking',
         '--hide-scrollbars',
         '--mute-audio',
+        '--force-color-profile=srgb',
         '--force-device-scale-factor=1',
         '--autoplay-policy=no-user-gesture-required',
         '--disable-background-timer-throttling',
@@ -373,6 +377,9 @@ export class TwitchStreamer {
       if (chromium.exitCode !== null) throw new Error('Chromium wurde vorzeitig beendet')
 
       const target = `${this.rtmpUrl.replace(/\/+$/, '')}/${this.streamKey.replace(/^\/+/, '')}`
+      const audioInputArgs = this.audioUrl
+        ? ['-f', 's16le', '-ar', '44100', '-ac', '2', '-i', this.audioUrl]
+        : ['-f', 'lavfi', '-i', 'anullsrc=channel_layout=stereo:sample_rate=44100']
       const ffmpegArgs = [
         '-hide_banner',
         '-loglevel',
@@ -388,10 +395,7 @@ export class TwitchStreamer {
         `${this.width}x${this.height}`,
         '-i',
         `${this.display}.0+0,0`,
-        '-f',
-        'lavfi',
-        '-i',
-        'anullsrc=channel_layout=stereo:sample_rate=44100',
+        ...audioInputArgs,
         '-map',
         '0:v:0',
         '-map',
